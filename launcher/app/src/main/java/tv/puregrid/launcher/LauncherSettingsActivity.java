@@ -43,7 +43,7 @@ public final class LauncherSettingsActivity extends Activity {
     private static final String PREF_ACCENT = "accent_color";
 
     private SharedPreferences choices;
-    private final TextView[] columnChoices = new TextView[4];
+    private final TextView[] columnChoices = new TextView[3];
     private TextView animationsChoice;
     private TextView greetingChoice;
     private TextView weatherChoice;
@@ -94,7 +94,7 @@ public final class LauncherSettingsActivity extends Activity {
 
         findViewById(R.id.doneButton).setOnClickListener(v -> finish());
 
-        int[] ids = {R.id.columns4, R.id.columns5, R.id.columns6, R.id.columns7};
+        int[] ids = {R.id.columns4, R.id.columns5, R.id.columns6};
         for (int i = 0; i < ids.length; i++) {
             final int value = i + 4;
             columnChoices[i] = findViewById(ids[i]);

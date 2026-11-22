@@ -169,9 +169,9 @@ final class Config {
         List<String> parsed = parseChosenDock(choices.getString("dock_apps", null));
         if (parsed != null) dock = parsed;
         int chosenColumns = choices.getInt("columns", columns);
-        // The same clamp as a theme's "columns": the picker on the TV offers 4..7, but a stored
-        // value outside that must not silently fall back to the theme default while the same
-        // number in config.json would have been accepted.
+        // The same clamp as a theme's "columns": the picker on the TV offers 4..6, but a stored
+        // value outside that (7 was offered before) must not silently fall back to the theme
+        // default while the same number in config.json would have been accepted.
         if (chosenColumns >= 1 && chosenColumns <= 8) columns = chosenColumns;
         animations = choices.getBoolean("animations", animations);
         advancedEffects = choices.getBoolean("advanced_effects", advancedEffects);

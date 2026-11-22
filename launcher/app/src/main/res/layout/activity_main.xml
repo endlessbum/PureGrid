@@ -33,10 +33,15 @@
         android:includeFontPadding="false"
         android:singleLine="true" />
 
+    <!-- clipChildren + clipToPadding off: the grid below extends into this padding (negative
+         margins) so the dock's glass band renders whole; clipToPadding=true would clip children
+         at this padding edge no matter what clipChildren says. -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
+        android:clipChildren="false"
+        android:clipToPadding="false"
         android:paddingStart="56dp"
         android:paddingEnd="56dp"
         android:paddingTop="26dp">
@@ -280,21 +285,31 @@
             </LinearLayout>
         </RelativeLayout>
 
-        <!-- The wrapper clips at the grid's edge; the grid itself must not clip so scaled tiles can overflow their cells. -->
+        <!-- The wrapper does not clip: the grid extends 16dp into the screen padding on each side
+             (negative margins matched by the grid's own side padding) so the dock's glass band,
+             which is drawn 14dp beyond the outermost tiles, renders whole instead of losing its
+             rounded ends to the grid's edge on 5/6-column grids. Scrolled tiles are kept out of
+             the header by the grid's own hardware outline clip (setClipToOutline in MainActivity):
+             clipChildren cannot do that job in the HW render path, and the band, being inside the
+             grid's bounds, survives the outline clip. -->
         <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
-            android:layout_marginTop="10dp">
+            android:layout_marginTop="10dp"
+            android:clipChildren="false">
 
             <androidx.recyclerview.widget.RecyclerView
                 android:id="@+id/grid"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
+                android:layout_marginStart="-16dp"
+                android:layout_marginEnd="-16dp"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
                 android:paddingTop="10dp"
                 android:paddingBottom="40dp"
                 android:clipToPadding="false"
-                android:clipChildren="false"
                 android:overScrollMode="never"
                 android:scrollbars="none"
                 android:descendantFocusability="afterDescendants" />

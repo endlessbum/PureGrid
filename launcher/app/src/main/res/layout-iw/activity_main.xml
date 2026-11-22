@@ -38,10 +38,14 @@
         android:includeFontPadding="false"
         android:singleLine="true" />
 
+    <!-- clipChildren + clipToPadding off: same inset trick as the base layout — the grid's glass
+         band must be able to draw into this padding (clipToPadding=true would clip it there). -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
+        android:clipChildren="false"
+        android:clipToPadding="false"
         android:paddingStart="56dp"
         android:paddingEnd="56dp"
         android:paddingTop="26dp">
@@ -291,21 +295,28 @@
             </LinearLayout>
         </RelativeLayout>
 
-        <!-- The wrapper clips at the grid's edge; the grid itself must not clip so scaled tiles can overflow their cells. -->
+        <!-- Same inset trick as the base layout: the grid extends 16dp into the screen padding on
+             each side so the dock's glass band renders whole on 5/6-column grids. Scrolled tiles
+             are kept out of the header by the grid's hardware outline clip (setClipToOutline in
+             MainActivity). -->
         <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
-            android:layout_marginTop="10dp">
+            android:layout_marginTop="10dp"
+            android:clipChildren="false">
 
             <androidx.recyclerview.widget.RecyclerView
                 android:id="@+id/grid"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
+                android:layout_marginStart="-16dp"
+                android:layout_marginEnd="-16dp"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
                 android:paddingTop="10dp"
                 android:paddingBottom="40dp"
                 android:clipToPadding="false"
-                android:clipChildren="false"
                 android:overScrollMode="never"
                 android:scrollbars="none"
                 android:descendantFocusability="afterDescendants" />

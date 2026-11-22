@@ -109,6 +109,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private int pillInkFocused;
     /** Tiles per row and dock slots (res/values/config.xml, columns). Set in onCreate. */
     static int COLUMNS = 4;
+    /**
+     * Horizontal inset the grid reserves on each side (the RecyclerView's own padding, mirrored by
+     * negative margins that widen its bounds into the screen padding): the dock's glass band is
+     * drawn 14dp beyond the outermost tiles, and on 5/6-column grids the centred cards leave less
+     * room than that — without the inset the band's rounded ends clip at the grid's edge.
+     */
+    private static final float GRID_SIDE_INSET_DP = 16f;
     private boolean rtlAppGrid;
     private static final long MINUTE_MS = 60_000L;
     private String liveTvPkg;
@@ -500,6 +507,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         grid.setFocusable(true);
         grid.setHasFixedSize(true);
         grid.setItemAnimator(null);
+        // Hardware clip of the whole grid node to its bounds. clipChildren cannot do this job:
+        // in the HW render path it does not clip children on this platform, so scrolled tiles
+        // would draw over the header. The outline clip does, and it leaves the dock band (the
+        // grid's own drawing, inside the bounds) alone — that one only had to escape the
+        // grid's padding, which clipToPadding=false already allows.
+        grid.setOutlineProvider(ViewOutlineProvider.BOUNDS);
+        grid.setClipToOutline(true);
         grid.addItemDecoration(new DockDecoration(COLUMNS, density));
         if (animations) {
             int enterAnim = reducedMotion ? R.anim.tile_enter_reduced : R.anim.tile_enter;
@@ -653,9 +667,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         int rowsBelowDock = cfg.rowsBelowDock;
         grid.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             int h = b - t;
-            // Item height follows the full width (not the centred padding) so the dock row height
-            // cannot oscillate while the padding below is being recomputed.
-            int fullInner = r - l;
+            // Item height follows the full width minus the fixed side inset (not the centred
+            // padding) so the dock row height cannot oscillate while the padding is recomputed.
+            int fullInner = (r - l) - 2 * Math.round(GRID_SIDE_INSET_DP * density);
             int itemH = AppAdapter.itemHeightPx(AppAdapter.tileHeightPx(AppAdapter.tileWidthPx(fullInner, COLUMNS, density)), density);
             int dockRow = itemH + (int) ((6 + 12) * density);   // item height plus DockDecoration offsets
             int gridRows = itemH * rowsBelowDock;
@@ -3380,12 +3394,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         leftDeleteBtn.setLayoutParams(lp);
     }
 
-    /** Centres a short dock row (normal mode only); the editor keeps the full width for "+" slots. */
+    /** Keeps the grid's fixed side inset in place and centres a short dock row (normal mode only)
+     *  on top of it; the editor keeps the full inner width for "+" slots. */
     private void applyDockCentering() {
-        int fullInner = grid.getWidth();
-        if (fullInner <= 0) return;
+        int width = grid.getWidth();
+        if (width <= 0) return;
+        int base = Math.round(GRID_SIDE_INSET_DP * density);
+        int fullInner = width - 2 * base;
         int dockCount = editMode ? COLUMNS : adapter.dockTileCount();
-        int leftPad = 0, rightPad = 0;
+        int leftPad = base, rightPad = base;
         // Centre only a row that holds nothing but dock tiles. With a short dock the ordinary
         // apps still flow into its row: padding built for the dock alone would shove those apps
         // sideways, while the glass strip stays drawn under the dock tiles only — a half-centred
@@ -3394,8 +3411,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (dockCount > 0 && dockCount < COLUMNS && dockRowOnly) {
             int cell = fullInner / COLUMNS;
             int pad = (fullInner - dockCount * cell) / 2;
-            leftPad = pad;
-            rightPad = pad;
+            leftPad = base + pad;
+            rightPad = base + pad;
         }
         if (grid.getPaddingLeft() != leftPad || grid.getPaddingRight() != rightPad) {
             grid.setPadding(leftPad, grid.getPaddingTop(), rightPad, grid.getPaddingBottom());

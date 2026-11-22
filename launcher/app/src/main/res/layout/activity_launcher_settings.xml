@@ -132,7 +132,6 @@
                 <TextView android:id="@+id/columns4" style="@style/SettingsColumnChoice" android:text="4" />
                 <TextView android:id="@+id/columns5" style="@style/SettingsColumnChoice" android:text="5" />
                 <TextView android:id="@+id/columns6" style="@style/SettingsColumnChoice" android:text="6" />
-                <TextView android:id="@+id/columns7" style="@style/SettingsColumnChoice" android:text="7" />
             </LinearLayout>
 
             <TextView
