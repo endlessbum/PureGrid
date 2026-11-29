@@ -295,7 +295,7 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         // In the dock editor the first dockSize positions must be exactly the dock row: the
         // resolved dock tiles in favourites order, then one "+" slot per empty cell — a package
         // that is no longer installed, or a short dock. The editor keys slot index to position
-        // (focusEditSlot/deleteEditSlot/moveDockApp all assume position i <-> favourites[i]), so
+        // (focusEditSlot/deleteEditSlot both assume position i <-> favourites[i]), so
         // letting a card or a grid app sort into the band would make those operate on the wrong tile.
         if (editingNow) {
             List<Entry> body = new ArrayList<>(fresh);

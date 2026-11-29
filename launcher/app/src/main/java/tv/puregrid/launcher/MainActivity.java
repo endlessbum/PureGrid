@@ -217,7 +217,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private int topSelected = 0;
     private boolean editFocusTop = true;
     private int editSlot = 0;
-    private String editCandidate = null;
     private TextView wifiTooltip;
     private String wifiNetworkName = "";
     /** A second tooltip line under the network name, e.g. "Connected without access". */
@@ -1513,20 +1512,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 }
                 return true;
             }
-            // In edit mode the dock tiles are the slot picker.
+            // The dock row is the slot picker: LEFT/RIGHT choose which slot to configure, OK
+            // opens the candidate bar for it, DOWN reaches the Delete button. Nothing else.
             if (!editFocusTop && position < COLUMNS) {
+                editSlot = position;   // focus is the truth: the slot always follows the tile
                 if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
-                    // OK also moves into the candidate bar, just like UP.
-                    exitMoveMode();
                     if (leftDeleteBtn != null) leftDeleteBtn.setVisibility(View.GONE);
-                    editFocusTop = true;
-                    topSelected = 0;
-                    if (topAdapter != null) topAdapter.setSelected(0);
-                    if (topOverlay != null) {
-                        topOverlay.scrollToPosition(0);
-                        topOverlay.requestFocus();
-                    }
-                    grid.post(this::scaleEditSlot);
+                    openDockPicker();
                     return true;
                 }
                 if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
@@ -1536,23 +1528,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                         grid.post(this::scaleEditSlot);
                         return true;
                     }
-                    editSlot = Math.max(0, editSlot - 1);
-                    if (leftDeleteBtn != null) {
-                        leftDeleteBtn.setVisibility(View.GONE);
-                        positionDeleteButton();
-                    }
-                    focusTile(editSlot);
-                    grid.post(this::scaleEditSlot);
+                    editSlot--;
+                    hideDeleteAndRetarget();
                     return true;
                 }
                 if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
                     editSlot = Math.min(COLUMNS - 1, editSlot + 1);
-                    if (leftDeleteBtn != null) {
-                        leftDeleteBtn.setVisibility(View.GONE);
-                        positionDeleteButton();
-                    }
-                    focusTile(editSlot);
-                    grid.post(this::scaleEditSlot);
+                    hideDeleteAndRetarget();
                     return true;
                 }
                 if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
@@ -1569,18 +1551,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                     }
                     return true;
                 }
-                if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                    if (leftDeleteBtn != null) leftDeleteBtn.setVisibility(View.GONE);
-                    editFocusTop = true;
-                    topSelected = 0;
-                    if (topAdapter != null) topAdapter.setSelected(0);
-                    if (topOverlay != null) {
-                        topOverlay.scrollToPosition(0);
-                        topOverlay.requestFocus();
-                    }
-                    grid.post(this::scaleEditSlot);
-                    return true;
-                }
+                if (keyCode == KeyEvent.KEYCODE_DPAD_UP) return true;   // only OK opens the picker
                 return false;
             }
             if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) return true;
@@ -3200,8 +3171,90 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         adapter.setHideBelow(hideBelow, moduleCards ? cardsCache : Collections.emptyList());
     }
 
+    /** Hides the Delete button and hands focus to the slot being configured (LEFT/RIGHT step). */
+    private void hideDeleteAndRetarget() {
+        if (leftDeleteBtn != null) leftDeleteBtn.setVisibility(View.GONE);
+        focusTile(editSlot);
+        grid.post(this::scaleEditSlot);
+    }
+
+    /** Opens the candidate bar for the slot being configured: focus lands on candidate 0
+     *  deterministically, never on whichever card happens to be laid out first. The slot keeps
+     *  its enlarged state (scaleEditSlot re-asserts it after the card's own focus listener has
+     *  shrunk it back) so the user always sees which card the pick will land on, until the pick
+     *  commits or Back cancels. */
+    /** While no pick is in progress the candidate bar must be invisible to the focus search:
+     *  a rebuild that re-lays the grid could otherwise strand focus (and its zoom) on one of
+     *  its cards, and the next LEFT/RIGHT would then browse the top bar instead of the dock. */
+    private void setPickerFocusable(boolean picking) {
+        if (topOverlay == null) return;
+        topOverlay.setDescendantFocusability(picking
+                ? ViewGroup.FOCUS_AFTER_DESCENDANTS
+                : ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+    }
+
+    private void openDockPicker() {
+        if (topOverlay == null || topAdapter == null || topAdapter.getItemCount() == 0) return;
+        editFocusTop = true;
+        setPickerFocusable(true);
+        topAdapter.setSelected(0);
+        topOverlay.scrollToPosition(0);
+        topOverlay.requestFocus();
+        grid.post(this::scaleEditSlot);
+        focusTopCandidate(2);
+    }
+
+    /** Leaves the picker: blocks the candidate bar against focus and moves the key focus to the
+     *  dock slot being configured — synchronously, so the very next key press (a fast LEFT/RIGHT
+     *  right after OK) already belongs to the dock. */
+    private void closeDockPicker() {
+        editFocusTop = false;
+        setPickerFocusable(false);
+        parkOnEditSlot();
+        focusEditSlot();   // re-assert after any pending relayout (the post may recycle holders)
+    }
+
+    /** Moves the key focus to the dock slot being configured right now, synchronously: the holder
+     *  exists until the rebuild, so the focus leaves the candidate bar within the same press. */
+    private void parkOnEditSlot() {
+        RecyclerView.ViewHolder h = grid.findViewHolderForAdapterPosition(editSlot);
+        if (h != null && h.itemView.isAttachedToWindow()) {
+            h.itemView.findViewById(R.id.card).requestFocus();
+        }
+    }
+
+    /** Hands focus to candidate {@link #topSelected}; the deferred scroll can leave the first
+     *  layout pass without that holder, so a bounded retry follows the layout. */
+    private void focusTopCandidate(int tries) {
+        topOverlay.post(() -> {
+            if (!editMode || !editFocusTop) return;   // superseded: the user already moved on
+            RecyclerView.ViewHolder vh = topOverlay.findViewHolderForAdapterPosition(topSelected);
+            if (vh != null) {
+                vh.itemView.findViewById(R.id.card).requestFocus();
+            } else if (tries > 0) {
+                focusTopCandidate(tries - 1);
+            }
+        });
+    }
+
+    /** While the editor is open the header buttons (Вход/Wi-Fi/…/gear) must neither take focus
+     *  nor fire: every action lives in the two bars. Rebuilt adapter binds and the commit's
+     *  focus hand-back could otherwise strand focus on a pill mid-edit. */
+    private void setTopBarFocusable(boolean on) {
+        int[] ids = {R.id.btnInputs, R.id.btnWifi, R.id.btnClear, R.id.btnSearch,
+                R.id.btnSettings, R.id.btnAccount};
+        for (int id : ids) {
+            View v = findViewById(id);
+            if (v == null) continue;
+            v.setFocusable(on);
+            v.setClickable(on);
+            if (!on && v.hasFocus()) v.clearFocus();
+        }
+    }
+
     private void enterEditMode() {
         exitMoveMode();
+        setTopBarFocusable(false);
         leftButtonsVisible = false;
         leftButtons.setVisibility(View.VISIBLE);
         leftSettingsBtn.setVisibility(View.GONE);
@@ -3213,7 +3266,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         editFocusTop = false;
         topSelected = 0;
         editSlot = 0;
-        editCandidate = null;
         hideHero();
 
         adapter.editing = true;
@@ -3262,11 +3314,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private void focusEditSlot(int tries) {
         grid.post(() -> {
             RecyclerView.ViewHolder h = grid.findViewHolderForAdapterPosition(editSlot);
-            if (h != null) {
+            if (h != null && h.itemView.isAttachedToWindow()) {
                 h.itemView.findViewById(R.id.card).requestFocus();
                 scaleEditSlot();
             } else if (tries > 0) {
                 focusEditSlot(tries - 1);
+            } else {
+                // Last resort: park on the grid itself — its own focus search still lands on a
+                // dock tile, never in the candidate bar (closed to focus while not picking).
+                grid.requestFocus();
             }
         });
     }
@@ -3344,6 +3400,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     private void exitEditMode() {
         exitMoveMode();
+        setTopBarFocusable(true);
         editMode = false;
         if (topOverlay != null) topOverlay.setVisibility(View.GONE);
         leftApplyBtn.setVisibility(View.GONE);
@@ -3507,6 +3564,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         topOverlay.setLayoutManager(new LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false));
         topOverlay.setItemAnimator(null);
         topOverlay.setFocusable(true);
+        // The editor starts with the dock focused: the fresh bar is closed to focus search until
+        // openDockPicker opens it (the grid's rebinds must never strand focus here).
+        topOverlay.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         topAdapter = new SimpleAdapter(pkgs);
         topOverlay.setAdapter(topAdapter);
         // Match the real dock row exactly: same width, tile size and item layout, placed right above it.
@@ -3527,7 +3587,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         topOverlay.setPadding(0, 0, 0, 0);
         topOverlay.addItemDecoration(new DockDecoration(topAdapter.getItemCount(), density));
         root.addView(topOverlay, flp);
-        if (!pkgs.isEmpty()) editCandidate = pkgs.get(0);
         topAdapter.setSelected(0);
         topOverlay.scrollToPosition(0);
         topOverlay.setVisibility(View.VISIBLE);
@@ -3543,7 +3602,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             if (i < 0 || i >= pkgs.size()) return;
             int old = selected;
             selected = i;
-            editCandidate = pkgs.get(i);
+            topSelected = i;   // MainActivity mirrors the index for its focus retries
             if (old != i) {
                 if (old >= 0 && old < pkgs.size()) notifyItemChanged(old);
                 notifyItemChanged(i);
@@ -3583,22 +3642,33 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             String pkg = pkgs.get(pos);
             h.itemView.setTag(pkg);
             // Focus drives the enlargement, exactly like a dock tile (animated, with overshoot).
-            float initScale = h.card.hasFocus() ? AppAdapter.FOCUS_SCALE : 1f;
+            float initScale = (h.card.hasFocus() && editFocusTop) ? AppAdapter.FOCUS_SCALE : 1f;
             h.card.setScaleX(initScale);
             h.card.setScaleY(initScale);
             h.card.setOnClickListener(v -> setSelected(pos));
             h.card.setOnFocusChangeListener((v, focused) -> {
+                if (focused) {
+                    // Focus is the single source of truth for which candidate commits on OK;
+                    // the tracked index only follows it, silently (no rebind per focus move).
+                    selected = pos;
+                    topSelected = pos;
+                }
                 v.animate().cancel();
-                float s = focused ? AppAdapter.FOCUS_SCALE : 1f;
+                // Zoom only while a pick is in progress: a stray focus that survived the picker
+                // closing must stay visually flat, or the top bar looks active again.
+                boolean zoom = focused && editFocusTop;
+                float s = zoom ? AppAdapter.FOCUS_SCALE : 1f;
                 v.animate().scaleX(s).scaleY(s)
-                        .setDuration(focused ? 260 : 180)
-                        .setInterpolator(focused
+                        .setDuration(zoom ? 260 : 180)
+                        .setInterpolator(zoom
                                 ? new android.view.animation.OvershootInterpolator(1.6f)
                                 : new android.view.animation.DecelerateInterpolator())
                         .withLayer().start();
             });
             h.card.setOnKeyListener((vv, code, ev) -> {
                 if (ev.getAction() != KeyEvent.ACTION_DOWN) return false;
+                // The picker is closed: this card must never act, not even in a stale layout pass.
+                if (!editFocusTop) return false;
                 if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
                     if (selected > 0) {
                         setSelected(selected - 1);
@@ -3621,23 +3691,25 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                     }
                     return true;
                 }
-                if (code == KeyEvent.KEYCODE_DPAD_UP) return true;
-                if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
-                    // Change your mind: go back to picking a slot in the dock.
-                    if (topAdapter != null) topAdapter.notifyDataSetChanged();
-                    editFocusTop = false;
-                    focusEditSlot();
+                if (code == KeyEvent.KEYCODE_DPAD_UP) return true;    // dead by design in the picker
+                if (code == KeyEvent.KEYCODE_DPAD_DOWN) return true;  // dead by design in the picker
+                if (code == KeyEvent.KEYCODE_BACK) {
+                    // Change your mind: back to the dock, the editor stays open, nothing committed.
+                    closeDockPicker();
                     return true;
                 }
                 if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
-                    // Replace the chosen dock slot with this candidate, or fill an empty "+" slot.
+                    // Commit the highlighted candidate into the locked dock slot. The picker state
+                    // exits HERE, synchronously: the key focus parks on the dock slot within this
+                    // very key press, so no key pressed during the off-thread rebuild (however
+                    // fast) can ever reach the candidate bar again.
                     String cand = pkgs.get(pos);
                     List<String> favs = adapter.getFavourites();
-                    topAdapter.notifyDataSetChanged();
                     editFocusTop = false;
-                    // The rebuild runs a PackageManager query off-thread: focus the fresh slot from
-                    // its publish callback instead of guessing how many frames the query will take.
-                    // The shown cards stay on the grid, as they were before this press.
+                    setPickerFocusable(false);
+                    parkOnEditSlot();
+                    // The rebuild runs a PackageManager query off-thread: re-assert the slot focus
+                    // from its publish callback (the relayout may recycle the focused holder).
                     List<Cards.Card> cardsNow = moduleCards ? cardsCache : Collections.emptyList();
                     if (editSlot >= 0 && editSlot < favs.size()) {
                         String old = favs.get(editSlot);
@@ -3647,10 +3719,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                         adapter.setFavourites(favs, cardsNow, () -> focusEditSlot());
                     } else if (editSlot >= favs.size() && favs.size() < COLUMNS && !favs.contains(cand)) {
                         // Empty "+" slot: add the app instead of replacing. Any "+" beyond the
-                        // first one adds to the first empty position — OK on it used to be a
-                        // dead press, which read as a broken remote.
+                        // first one adds to the first empty position.
                         favs.add(cand);
                         adapter.setFavourites(favs, cardsNow, () -> focusEditSlot());
+                    } else {
+                        // Nothing to change (a duplicate over a "+", a full dock): a press must
+                        // still do something visible — hand focus back to the slot.
+                        focusEditSlot();
                     }
                     return true;
                 }
