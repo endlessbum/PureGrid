@@ -64,6 +64,8 @@ final class Config {
     final int backgroundColor;
     /** Time-of-day backdrop, 0 to 100 (config.xml, sky_intensity); 0 keeps the plain background. */
     final int skyIntensity;
+    /** Falling snow over the home screen (config.xml, snow); off unless a theme or the TV says so. */
+    final boolean snow;
     /** Full-screen picture behind the launcher, or null for the plain colour. */
     final File wallpaper;
     /** Content search: rows asked from each search-provider app per query (search_provider_limit). */
@@ -76,7 +78,7 @@ final class Config {
                    int columns, int rowsBelowDock, boolean animations, boolean advancedEffects,
                    boolean shamsiDate, boolean moduleCards, boolean reducedMotion, String vpnApp,
                    String vpnToggleAction, boolean showHomeSettingsShortcut, int backgroundColor, int skyIntensity,
-                   File wallpaper, int searchProviderLimit, int searchProviderTimeoutMs) {
+                   boolean snow, File wallpaper, int searchProviderLimit, int searchProviderTimeoutMs) {
         this.dockApps = Collections.unmodifiableList(dockApps);
         this.hiddenApps = Collections.unmodifiableList(hiddenApps);
         this.liveTvPackage = liveTvPackage;
@@ -97,6 +99,7 @@ final class Config {
         this.showHomeSettingsShortcut = showHomeSettingsShortcut;
         this.backgroundColor = backgroundColor;
         this.skyIntensity = skyIntensity;
+        this.snow = snow;
         this.wallpaper = wallpaper;
         this.searchProviderLimit = searchProviderLimit;
         this.searchProviderTimeoutMs = searchProviderTimeoutMs;
@@ -128,6 +131,7 @@ final class Config {
         boolean homeSettings = res.getBoolean(R.bool.show_home_settings_shortcut);
         int background = 0xFF000000;
         int skyIntensity = res.getInteger(R.integer.sky_intensity);
+        boolean snow = res.getBoolean(R.bool.snow);
         int searchLimit = res.getInteger(R.integer.search_provider_limit);
         int searchTimeout = res.getInteger(R.integer.search_provider_timeout_ms);
 
@@ -158,6 +162,7 @@ final class Config {
             homeSettings = bool(json, "show_home_settings_shortcut", homeSettings);
             background = color(json, "background_color", background);
             skyIntensity = integer(json, "sky_intensity", skyIntensity, 0, 100);
+            snow = bool(json, "snow", snow);
             searchLimit = integer(json, "search_provider_limit", searchLimit, 1, 40);
             searchTimeout = integer(json, "search_provider_timeout_ms", searchTimeout, 300, 15_000);
         }
@@ -175,6 +180,9 @@ final class Config {
         if (chosenColumns >= 1 && chosenColumns <= 8) columns = chosenColumns;
         animations = choices.getBoolean("animations", animations);
         advancedEffects = choices.getBoolean("advanced_effects", advancedEffects);
+        // The snow switch is a preference, not a layout choice: a theme push keeps it, like the
+        // greeting and the weather row.
+        snow = choices.getBoolean("snow_enabled", snow);
         File wallpaper = dir != null ? new File(dir, WALLPAPER_NAME) : null;
         if (wallpaper != null && !(wallpaper.isFile() && wallpaper.length() > 0)) wallpaper = null;
         // A theme can also switch the wallpaper off while the file is still there.
@@ -185,7 +193,7 @@ final class Config {
         return new Config(dock, hidden, liveTv, liveTvAction, panelService, panelAction, inputAction,
                 Math.max(1, columns), Math.max(0, rowsBelow), animations, advancedEffects,
                 shamsi, moduleCards, reducedMotion, vpn, vpnToggle, homeSettings, background,
-                Math.max(0, Math.min(100, skyIntensity)), wallpaper,
+                Math.max(0, Math.min(100, skyIntensity)), snow, wallpaper,
                 searchLimit, searchTimeout);
     }
 
@@ -223,7 +231,8 @@ final class Config {
         // apply(): the reads below and in the rest of load() hit the in-memory cache either way,
         // the disk write can wait.
         SharedPreferences.Editor editor = choices.edit();
-        if (reset) editor.remove("columns").remove("animations").remove("advanced_effects");
+        if (reset) editor.remove("columns").remove("animations").remove("advanced_effects")
+                .remove("dock_apps");
         editor.putString(THEME_SIGNATURE_KEY, signature).apply();
     }
 
@@ -235,8 +244,11 @@ final class Config {
         long hash = file.length();
         try (java.io.InputStream in = new java.io.FileInputStream(file)) {
             byte[] buf = new byte[4096];
-            int n = in.read(buf);
-            for (int i = 0; i < n; i++) hash = hash * 31 + (buf[i] & 0xff);
+            int remaining = 64 * 1024;   // read() ignores anything above this size anyway
+            for (int n; remaining > 0 && (n = in.read(buf, 0, Math.min(buf.length, remaining))) > 0; ) {
+                for (int i = 0; i < n; i++) hash = hash * 31 + (buf[i] & 0xff);
+                remaining -= n;
+            }
         } catch (Exception ignored) {
         }
         return hash + "@" + file.lastModified();

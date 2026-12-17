@@ -1,6 +1,7 @@
 package tv.puregrid.launcher;
 
 import org.junit.Test;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -32,5 +33,22 @@ public class GridNavigationTest {
         assertTrue(GridNavigation.atHorizontalEdge(1, 3, 1, true, false));
         assertTrue(GridNavigation.atHorizontalEdge(1, 3, 1, false, true));
         assertTrue(GridNavigation.atHorizontalEdge(1, 3, 1, false, false));
+    }
+
+    /** The step along the reading direction: -1 towards the start, +1 away from it. */
+    @Test public void theStepFollowsTheReadingDirection() {
+        assertEquals(-1, GridNavigation.step(true, false));    // left in a left-to-right layout
+        assertEquals(1, GridNavigation.step(false, false));    // right in a left-to-right layout
+        assertEquals(1, GridNavigation.step(true, true));      // left in a right-to-left layout
+        assertEquals(-1, GridNavigation.step(false, true));    // right in a right-to-left layout
+    }
+
+    /** The tile one step over: the launcher moves the focus itself, so the step must be exact. */
+    @Test public void theHorizontalStepMovesOneTile() {
+        assertEquals(0, GridNavigation.horizontalStep(1, false, true));
+        assertEquals(2, GridNavigation.horizontalStep(1, false, false));
+        // Right to left is mirrored: "left" is away from the start of the row.
+        assertEquals(2, GridNavigation.horizontalStep(1, true, true));
+        assertEquals(0, GridNavigation.horizontalStep(1, true, false));
     }
 }

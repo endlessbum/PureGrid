@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#05070a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="PureGrid">
+  <link rel="apple-touch-icon" href="/icon.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <!-- v7: bust any cached copy left by earlier launcher versions on iOS Safari. -->
+  <link rel="stylesheet" href="/style.css?v=8">
+  <title>PureGrid remote</title>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="brand">PUREGRID <span>REMOTE</span></div>
+    <div id="tvName" class="tv"></div>
+    <div id="status" class="status"><span id="dot" class="dot"></span><span id="statusText">Connecting…</span></div>
+    <button id="hapticsToggle" type="button" class="haptic-toggle" aria-pressed="true"></button>
+  </header>
+
+  <main>
+    <section id="pairPanel" class="panel hidden">
+      <h1 id="pairTitle">Connecting to your TV</h1>
+      <p id="pairHelp"></p>
+    </section>
+
+    <section id="remotePanel" class="hidden">
+      <div id="pad" class="pad" aria-label="Direction pad">
+        <button class="key up" data-key="UP" data-repeat="true" aria-label="Up">▲</button>
+        <button class="key left" data-key="LEFT" data-repeat="true" aria-label="Left">◀</button>
+        <button class="key ok" data-key="OK" aria-label="OK">OK</button>
+        <button class="key right" data-key="RIGHT" data-repeat="true" aria-label="Right">▶</button>
+        <button class="key down" data-key="DOWN" data-repeat="true" aria-label="Down">▼</button>
+      </div>
+
+      <div class="row">
+        <button class="pill" data-key="BACK">Back</button>
+        <button class="pill" data-key="HOME">Home</button>
+        <button class="pill" data-key="MENU">Menu</button>
+        <button class="pill" data-key="SEARCH">Search</button>
+      </div>
+
+      <div class="row volume">
+        <button class="pill" data-key="VOLUME_DOWN" data-repeat="true">Volume −</button>
+        <button class="pill" data-key="MUTE">Mute</button>
+        <button class="pill" data-key="VOLUME_UP" data-repeat="true">Volume +</button>
+      </div>
+    </section>
+
+    <section id="textPanel" class="panel hidden">
+      <h1 id="fieldHint">Text on TV</h1>
+      <form id="textForm" autocomplete="off">
+        <input id="textInput" type="text" enterkeyhint="search" autocomplete="off"
+               autocapitalize="sentences" spellcheck="false" placeholder="Type here…">
+        <textarea id="textArea" class="hidden" rows="4" enterkeyhint="enter"
+                  autocomplete="off" autocapitalize="sentences" spellcheck="false"
+                  placeholder="Type here…"></textarea>
+        <div class="row">
+          <button id="beginInput" type="button" class="pill primary">Start typing</button>
+          <button id="sendText" type="submit" class="pill">Enter</button>
+          <button id="backspace" type="button" class="pill" aria-label="Backspace">⌫</button>
+          <button id="closeText" type="button" class="pill">Close</button>
+        </div>
+      </form>
+      <p id="textNote" class="note"></p>
+    </section>
+
+    <div id="notice" class="notice hidden"></div>
+  </main>
+
+  <footer>
+    <span id="footerText">Local network only</span>
+    <button id="forget" type="button">Forget this phone</button>
+  </footer>
+</div>
+<script src="/app.js?v=8"></script>
+</body>
+</html>

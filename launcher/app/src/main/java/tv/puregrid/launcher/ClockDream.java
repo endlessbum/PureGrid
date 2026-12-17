@@ -27,6 +27,7 @@ public class ClockDream extends DreamService {
     private GradientDrawable glow;
     private int colorIndex;
     private int glowColor;
+    private Runnable placed;
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -60,10 +61,11 @@ public class ClockDream extends DreamService {
     public void onDreamingStarted() {
         super.onDreamingStarted();
         content.setAlpha(0f);
-        content.post(() -> {
+        placed = () -> {
             placeClock();
             content.animate().alpha(1f).setDuration(1200).start();
-        });
+        };
+        content.post(placed);
         // A second onDreamingStarted without an intervening stop (dream re-selected, vendor quirks)
         // must not run two tick chains and cross-fade twice per minute forever.
         handler.removeCallbacks(tick);
@@ -73,6 +75,7 @@ public class ClockDream extends DreamService {
     @Override
     public void onDreamingStopped() {
         handler.removeCallbacks(tick);
+        handler.removeCallbacks(placed);
         content.animate().cancel();
         if (glowAnim != null) glowAnim.cancel();
         super.onDreamingStopped();
@@ -81,6 +84,7 @@ public class ClockDream extends DreamService {
     @Override
     public void onDetachedFromWindow() {
         handler.removeCallbacks(tick);
+        handler.removeCallbacks(placed);
         content.animate().cancel();
         if (glowAnim != null) glowAnim.cancel();
         super.onDetachedFromWindow();

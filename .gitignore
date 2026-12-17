@@ -14,3 +14,8 @@ Thumbs.db
 .zcode/
 .workbuddy-ai/
 .devin/
+tests/js/node_modules/
+tests/js/package-lock.json
+launcher/node_modules/
+launcher/package-lock.json
+.scout/

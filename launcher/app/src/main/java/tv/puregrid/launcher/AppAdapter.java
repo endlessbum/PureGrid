@@ -136,6 +136,14 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
     /** Calmer motion for weak GPUs (config.xml, reduced_motion): no overshoot, shorter fades. */
     private final boolean reducedMotion;
     private final List<Entry> items = new ArrayList<>();
+    /**
+     * What the tiles on screen look like, in order: the signature of every entry in {@link #items}.
+     * A rebuild that produces the same signatures changed nothing, so the grid must not be rebound
+     * — that is the difference between returning from an app and seeing the home screen at once
+     * and seeing it flicker through a full rebind. Kept in step with {@link #items} by the
+     * publish below and by the editor's own in-place changes.
+     */
+    private List<String> publishedSigs = Collections.emptyList();
     /** Monotonic name source for the editor's "+"-slot synthetic components: their stable ids must
      *  never repeat, and a slot index would after a removal left lower slots behind (getItemId). */
     private int addSlotSeq;
@@ -211,11 +219,24 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         final List<String> favsSnap = new ArrayList<>(favourites);
         final boolean hideBelowSnap = hideBelow, editingSnap = editing;
         try {
+            if (bgExecutor.isShutdown()) {
+                if (onReady != null) onReady.run();
+                return;
+            }
             bgExecutor.execute(() -> {
                 List<Entry> fresh = buildEntries(cardsSnap, favsSnap, hideBelowSnap, editingSnap);
                 uiHandler.post(() -> {
+                    List<String> sigs = signatures(fresh);
+                    if (sameTiles(sigs, publishedSigs)) {
+                        // The rebuild found exactly the tiles that are already on screen: keep them
+                        // (and the artwork they have loaded) instead of rebinding the whole grid.
+                        // The continuation still runs: the caller positions the focus either way.
+                        if (onReady != null) onReady.run();
+                        return;
+                    }
                     items.clear();
                     items.addAll(fresh);
+                    publishedSigs = sigs;
                     notifyDataSetChanged();
                     if (onReady != null) onReady.run();
                 });
@@ -223,6 +244,36 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         } catch (java.util.concurrent.RejectedExecutionException dead) {
             // The adapter was shut down with its activity; there is no grid left to publish to.
         }
+    }
+
+    /**
+     * What the grid shows of one tile: its kind, its component, its label and the line under it.
+     * Two tiles with the same signature are the same tile on screen, so a rebuild that produces
+     * the same signatures in the same order changed nothing worth a rebind.
+     */
+    private static String signature(Entry e) {
+        return e.kind + "|" + (e.component == null ? "" : e.component.flattenToShortString())
+                + "|" + e.label + "|" + e.name;
+    }
+
+    /** The signatures of these entries, in order. */
+    private static List<String> signatures(List<Entry> list) {
+        List<String> out = new ArrayList<>(list.size());
+        for (Entry e : list) out.add(signature(e));
+        return out;
+    }
+
+    /**
+     * True when two signature lists describe the same tiles in the same order. Package-visible so
+     * the JVM tests can pin it: the rule the "nothing changed, do not rebind" shortcut rests on.
+     */
+    static boolean sameTiles(List<String> a, List<String> b) {
+        if (a == null || b == null || a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) {
+            String x = a.get(i), y = b.get(i);
+            if (x == null ? y != null : !x.equals(y)) return false;
+        }
+        return true;
     }
 
     /** The heavy half of the reload — the PackageManager query, label and banner loading, sorting
@@ -245,11 +296,12 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
             Cards.Card card = cardByPkg.get(pkg);
             if (card != null && !card.component.equals(component)) continue;   // the card stands in for this tile
             Drawable banner = loadBanner(pm, ri);
-            String iconKey = pkg + ":icon";
+            String iconKey = component.flattenToShortString() + ":icon";
             Drawable icon = iconCache.get(iconKey);
             if (icon == null) {
                 // Placeholder now; the real icon lands on the entry when the load finishes.
                 icon = ctx.getDrawable(R.drawable.ic_placeholder_banner);
+                if (bgExecutor.isShutdown()) break;
                 bgExecutor.submit(() -> {
                     Drawable realIcon;
                     try {
@@ -261,7 +313,7 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
                     }
                     if (realIcon != null) {
                         iconCache.put(iconKey, realIcon);
-                        uiHandler.post(() -> applyLoadedArtwork(pkg, false, realIcon));
+                        uiHandler.post(() -> applyLoadedArtwork(component, false, realIcon));
                     }
                 });
             }
@@ -371,7 +423,12 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         if (a >= 0 && b >= 0 && a != b) {
             Collections.swap(items, a, b);
             notifyItemMoved(a, b);
+        } else if (a >= 0 || b >= 0) {
+            // One of the two apps has no tile: the favourites order changed but the visible row
+            // did not — rebind the visible slot so the grid stays in step with favourites.
+            notifyItemChanged(a >= 0 ? a : b);
         }
+        publishedSigs = signatures(items);   // the rows moved: the grid is not what it was
         return true;
     }
 
@@ -422,6 +479,7 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
                 at++;
             }
         }
+        publishedSigs = signatures(items);
     }
 
     public void setHideBelow(boolean v) {
@@ -438,21 +496,23 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
 
     private Drawable loadBanner(PackageManager pm, ResolveInfo ri) {
         // Return placeholder immediately and schedule background loading of the real banner.
-        final String pkg = ri.activityInfo.packageName;
-        final String cacheKey = pkg + ":banner";
+        final ComponentName component = new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name);
+        final String cacheKey = component.flattenToShortString() + ":banner";
         Drawable cached = bannerCache.get(cacheKey);
         if (cached != null) {
             return cached;
         }
         final Drawable placeholder = ctx.getDrawable(R.drawable.ic_placeholder_banner);
         // Schedule async load.
-        bgExecutor.submit(() -> {
-            Drawable real = loadBannerSync(pm, ri);
-            if (real != null) {
-                bannerCache.put(cacheKey, real);
-                uiHandler.post(() -> applyLoadedArtwork(pkg, true, real));
-            }
-        });
+        if (!bgExecutor.isShutdown()) {
+            bgExecutor.submit(() -> {
+                Drawable real = loadBannerSync(pm, ri);
+                if (real != null) {
+                    bannerCache.put(cacheKey, real);
+                    uiHandler.post(() -> applyLoadedArtwork(component, true, real));
+                }
+            });
+        }
         return placeholder;
     }
 
@@ -462,12 +522,18 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
      * race it, and the notified position is the real one. APP and CARD entries both stand for the
      * package's own artwork; HOME_SETTINGS and ADD never match a loaded package.
      */
-    private void applyLoadedArtwork(String pkg, boolean banner, Drawable real) {
+    /** Puts a freshly loaded banner or icon on the entry that shows this component, on the UI thread: */
+    private void applyLoadedArtwork(ComponentName component, boolean banner, Drawable real) {
         for (int i = 0; i < items.size(); i++) {
             Entry e = items.get(i);
-            if ((e.kind == Entry.APP || e.kind == Entry.CARD) && e.pkg.equals(pkg)) {
-                if (banner) e.banner = real;
-                else e.icon = real;
+            if ((e.kind == Entry.APP || e.kind == Entry.CARD) && e.component != null && e.component.equals(component)) {
+                if (banner) {
+                    e.banner = real;
+                    e.ambient = 0;   // re-sample from the real banner, not the placeholder
+                } else {
+                    e.icon = real;
+                    e.ambient = 0;   // re-sample from the real icon, not the placeholder
+                }
                 notifyItemChanged(i);
                 return;
             }
@@ -606,6 +672,11 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
     public void onBindViewHolder(@NonNull Holder h, int position) {
         applyTileSize(h);
         Entry e = items.get(position);
+        // A stable identity for the tile, independent of its position: the snow layer seeds the
+        // settled pattern from it so the same app keeps the same pattern across restarts.
+        h.card.setTag(R.id.card, e.component != null
+                ? e.component.flattenToString()
+                : e.pkg + "|" + e.kind + "|" + e.label);
         h.name.setText(e.name);
         h.name.setVisibility(position < dockSize ? View.INVISIBLE : View.VISIBLE);   // the dock has no labels
         h.dock = position < dockSize;

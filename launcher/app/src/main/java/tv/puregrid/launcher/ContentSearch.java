@@ -10,6 +10,8 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.util.Log;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -232,12 +234,30 @@ final class ContentSearch {
      *  that matters: a query string stays a query ("content://x/film?partner=1" + "42" becomes
      *  "content://x/film/42?partner=1"), and the id never lands inside a query value. Kept
      *  string-based so the JVM tests exercise the same code. */
+    /** Appends one path segment the way Uri.buildUpon().appendPath would — including the part
+     *  that matters: a query string stays a query ("content://x/film?partner=1" + "42" becomes
+     *  "content://x/film/42?partner=1"), and the id never lands inside a query value. The segment
+     *  is percent-encoded so special characters in it cannot break the path or smuggle in a query.
+     *  Kept string-based so the JVM tests exercise the same code. */
     private static String appendPath(String base, String segment) {
         int q = base.indexOf('?');
         String head = q >= 0 ? base.substring(0, q) : base;
         String tail = q >= 0 ? base.substring(q) : "";
         if (!head.endsWith("/")) head += "/";
-        return head + segment + tail;
+        return head + encodeSegment(segment) + tail;
+    }
+
+    /** Percent-encodes a path segment exactly as Uri.Builder.appendPath does (ALWAYS_ENCODE),
+     *  keeping unreserved characters raw and escaping everything else. */
+    private static String encodeSegment(String segment) {
+        if (segment == null) return "";
+        try {
+            return URLEncoder.encode(segment, StandardCharsets.UTF_8.name())
+                    // URLEncoder turns spaces into "+", but a path segment needs "%20".
+                    .replace("+", "%20");
+        } catch (Exception ignored) {
+            return segment;
+        }
     }
 
     private static String blankToNull(String s) {

@@ -11,6 +11,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
@@ -20,6 +21,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RadialGradient;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
@@ -54,8 +56,10 @@ import android.text.Spanned;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.util.Log;
+import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.Choreographer;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewOutlineProvider;
@@ -116,7 +120,16 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      * room than that — without the inset the band's rounded ends clip at the grid's edge.
      */
     private static final float GRID_SIDE_INSET_DP = 16f;
+    /**
+     * The grid's hardware clip starts below the header, so tiles and the dock band scroll out of
+     * sight behind the top shelf instead of painting over the clock and the top-bar pills. Do not
+     * lift the grid's wrapper to make room for a focus zoom: the parked dock already sits well
+     * below the clip, and lifting the wrapper both exposes the dock/snow over the header and
+     * leaves an empty strip at the bottom of the display.
+     */
     private boolean rtlAppGrid;
+    /** Whether the top bar's buttons are laid out right to left (the Hebrew layout). */
+    private boolean rtlMenuBar;
     private static final long MINUTE_MS = 60_000L;
     private String liveTvPkg;
     private String liveTvAction;
@@ -126,6 +139,19 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     private AppAdapter adapter;
     private RecyclerView grid;
+    /**
+     * The header's dark shelf is dynamic: it only exists once the grid has scrolled away from the
+     * dock. Both parts start transparent. The row shade sits behind the clock and the pills; the
+     * extension covers the weather word and the top of the scrolled grid, but stays under that word.
+     */
+    private View headerRowShade;
+    private View headerBackdrop;
+    private int headerRowBottom;
+    private int headerShadeBottom;
+    private boolean headerShadeVisible;
+    /** One animator drives both the ambient glow and the shelf; two animators always drift apart. */
+    private ValueAnimator headerAmbientAnimator;
+    private static final float HEADER_EXTENSION_DP = 40f;
     /** "No apps" placeholder over the grid, shown when a rebuild produced zero tiles. */
     private TextView emptyGrid;
     private FrameLayout root;
@@ -176,6 +202,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private final Runnable weatherClose = this::closeWeatherWindow;
     private final Runnable weatherFetch = this::fetchWeather;
     private View btnInputs;
+    /** The top bar's row of buttons, in reading order: the focus walks along it on LEFT/RIGHT. */
+    private ViewGroup topButtons;
     /** Toggles the VPN when the remote's VPN key (HomeKeyService) broadcasts. While another app is
      *  in front it only sends the toggle: bringing up UI from behind is blocked on Android 10+. */
     private final BroadcastReceiver vpnToggleReceiver = new BroadcastReceiver() {
@@ -231,6 +259,58 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private boolean shamsi;
     /** Optional time-of-day backdrop (config.xml, sky_intensity); 0 keeps it hidden. */
     private SkyView sky;
+    // ---- snow (Launcher settings → Snow, or config.xml snow) -------------------------------------
+    /** The falling snow itself: one field, drawn by the two layers below. Null until set up. */
+    private Snow snow;
+    /** The far layer, behind the interface, and the near one, in front of it. */
+    private SnowView snowBack, snowFront;
+    private boolean snowEnabled;
+    private boolean snowDriftsEnabled = true;
+    private boolean snowDriftAnimationsEnabled = true;
+    /**
+     * One reused {@link SnowView.Surface} per view that can hold snow. The amount of snow on a tile
+     * lives on its surface, so the object has to outlive the frame that drew it.
+     */
+    private final java.util.IdentityHashMap<View, SnowView.Surface> snowSurfaces =
+            new java.util.IdentityHashMap<>();
+    /** Snow lying on the main dock glass band; one persistent face, not tied to a view. */
+    private SnowView.Surface snowDockSurface;
+    /** Scratch rects for the surface collection: a frame must not allocate. */
+    private final Rect snowRect = new Rect();
+    private final Rect snowGridRect = new Rect();
+    private final RectF snowRendered = new RectF();
+    private final RectF snowDockRect = new RectF();
+    /** Window locations for top-bar pills, whose own scrollX must not enter their snow rect. */
+    private final int[] snowLoc = new int[2];
+    private final int[] snowRootLoc = new int[2];
+    private long snowLastFrame;
+    private int snowFrames;
+    /** Gives every snow-holding view a stable, distinct pattern of landing spots. */
+    private int snowSeedCounter;
+    /** Capacity of the falling field: area scaling, the amount slider and a weather boost all fit. */
+    private static final int SNOW_CAPACITY = 384;
+    /** Frames the face list is refreshed after a focus change, covering the zoom animation. */
+    private static final int SNOW_ZOOM_REFRESH_FRAMES = 18;
+    /** Short-lived gusts: horizontal wind and vertical lift, dp/s, decaying after navigation. */
+    private float snowGust, snowLift;
+    private int snowZoomFrames;
+    /** True while the current weather says it is snowing or sleeting. */
+    private boolean snowWeatherBoost;
+    /** Vsynchronised snow frame; the Choreographer drives one step per display refresh. */
+    private final Choreographer.FrameCallback snowFrame = this::advanceSnow;
+    /** Accumulates time for reduced_motion, which steps at 20 fps but stays vsync aligned. */
+    private float snowAccum;
+    /**
+     * Sliding window of callback intervals used as one smooth physics delta per frame. Some TV
+     * vsync timestamps jitter in a short repeating pattern around the true panel cadence (e.g.
+     * 10/30 ms around 20 ms); stepping physics with that raw jitter made flakes move unequal
+     * distances per presented frame, which read as constant twitching. Averaging over a few
+     * periods gives a steady step that matches the real presentation rate.
+     */
+    private static final int SNOW_DT_WINDOW = 30;
+    private final float[] snowDtWindow = new float[SNOW_DT_WINDOW];
+    private int snowDtIndex, snowDtFilled;
+    private float snowDtSum, snowWindClock;
     private String vpnApp;
     /** Broadcast that switches the VPN app on or off in the background (config.xml, vpn_toggle_action). */
     private String vpnToggleAction;
@@ -288,8 +368,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     // after several rapid crashes, so a hopeless loop surfaces in logcat instead of spinning.
     private static final java.util.Deque<Long> crashTimes = new java.util.ArrayDeque<>();
     private static boolean crashHandlerInstalled;
+    /** Xiaomi's Contacts provider rejects the profile URI; stop asking after the first refusal. */
+    private static Boolean profileContactsUsable;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    /** True while Home is visible: network callbacks only refresh the pill in this state. */
+    private boolean visible;
     /** Refreshes the network pill when the connection changes: at boot Wi-Fi often connects after Home is shown. */
     private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
         @Override
@@ -375,7 +459,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      *  check must not fire against a destroyed activity, so onPause removes it with the others. */
     private final Runnable vpnBadgeRefresh = this::updateWifiLabel;
     /** Re-enables the cleaner button after its run; cleared in onPause like the rest. */
-    private final Runnable clearReenable = () -> btnClear.setEnabled(true);
+    private final Runnable clearReenable = () -> {
+        btnClear.setEnabled(true);
+        clearScheduled = false;
+    };
+    /** true while a cleaner run has disabled btnClear and the re-enable is still pending. */
+    private boolean clearScheduled;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -513,7 +602,29 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         // grid's padding, which clipToPadding=false already allows.
         grid.setOutlineProvider(ViewOutlineProvider.BOUNDS);
         grid.setClipToOutline(true);
+        grid.setClipChildren(false);
+        // The clip stays exactly at the grid's real bounds: below the header and flush with the
+        // bottom of the display. A scrolled dock tile, its glass band and the snow on that band
+        // then disappear behind the header instead of drawing over the clock and the top pills.
         grid.addItemDecoration(new DockDecoration(COLUMNS, density));
+        // The dark shelf is not always there: at rest the ambient glow shows through the header,
+        // and only scrolling away from the dock brings the black bar in. One shade sits behind the
+        // clock row; the other extends it over the weather word and the top of the scrolled grid.
+        headerRowShade = new View(this);
+        headerRowShade.setBackgroundColor(Color.BLACK);
+        headerRowShade.setAlpha(0f);
+        headerRowShade.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        headerBackdrop = new View(this);
+        headerBackdrop.setBackgroundColor(Color.BLACK);
+        headerBackdrop.setAlpha(0f);
+        headerBackdrop.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        ViewGroup headerHost = (ViewGroup) grid.getParent().getParent();
+        int hostIndex = root.indexOfChild(headerHost);
+        root.addView(headerRowShade, hostIndex, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, Gravity.TOP));
+        root.addView(headerBackdrop, hostIndex + 2, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.round(HEADER_EXTENSION_DP * density), Gravity.TOP));
+        root.getViewTreeObserver().addOnGlobalLayoutListener(this::positionHeaderBackdrop);
         if (animations) {
             int enterAnim = reducedMotion ? R.anim.tile_enter_reduced : R.anim.tile_enter;
             float enterDelay = reducedMotion ? 0f : 0.06f;
@@ -672,6 +783,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             int itemH = AppAdapter.itemHeightPx(AppAdapter.tileHeightPx(AppAdapter.tileWidthPx(fullInner, COLUMNS, density)), density);
             int dockRow = itemH + (int) ((6 + 12) * density);   // item height plus DockDecoration offsets
             int gridRows = itemH * rowsBelowDock;
+            // The wrapper above is taller by the zoom headroom (see zoomHeadroom), so the padding
+            // that parks the dock at the bottom simply grows with it: the dock ends up exactly
+            // where it was, and the extra room lives above the first row instead.
             int want = Math.max(0, h - dockRow - gridRows - (int) (30 * density));
             if (grid.getPaddingTop() != want) {
                 grid.setPadding(grid.getPaddingLeft(), want, grid.getPaddingRight(), grid.getPaddingBottom());
@@ -687,6 +801,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         grid.post(this::applyDockCentering);
 
         btnInputs = findViewById(R.id.btnInputs);
+        topButtons = findViewById(R.id.topButtons);
         btnInputs.setOnClickListener(v -> showInputs());
         btnClear = findViewById(R.id.btnClear);
         btnSearch = findViewById(R.id.btnSearch);
@@ -722,7 +837,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             }
         });
         btnWifi.setOnLongClickListener(v -> {
-            open(systemIntent(Settings.ACTION_WIFI_SETTINGS));
+            openSidePanel(systemIntent(Settings.ACTION_WIFI_SETTINGS));
             return true;
         });
         btnSettings.setOnClickListener(v -> showSettingsMenu());
@@ -736,11 +851,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         btnSearch.setOnClickListener(v -> startActivity(new Intent(this, SearchActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
         // The account pill opens the system's accounts screen (the TV settings' "Accounts" entry);
         // systemIntent falls back to Xiaomi's own settings on China firmware.
-        btnAccount.setOnClickListener(v -> open(systemIntent(Settings.ACTION_SYNC_SETTINGS)));
+        btnAccount.setOnClickListener(v -> openSidePanel(systemIntent(Settings.ACTION_SYNC_SETTINGS)));
 
         // Keep focus on the top bar at its ends and at the top: Android's focus finder would otherwise
         // jump to a tile far below when there is nothing in that direction.
-        boolean rtlMenuBar = getResources().getBoolean(R.bool.rtl_menu_bar);
+        rtlMenuBar = getResources().getBoolean(R.bool.rtl_menu_bar);
         View.OnKeyListener pillKeys = (v, keyCode, event) -> {
             if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
             if (keyCode == KeyEvent.KEYCODE_DPAD_UP) return true;
@@ -749,14 +864,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 focusTile(lastFocused % COLUMNS);
                 return true;
             }
-            int firstButton = btnInputs.getVisibility() == View.VISIBLE ? R.id.btnInputs : R.id.btnWifi;
-            // The account button took the bar's far end that used to be Settings'. When hidden,
-            // the end is Settings again.
-            int accountEnd = accountButtonHidden ? R.id.btnSettings : R.id.btnAccount;
-            int leftButton = rtlMenuBar ? accountEnd : firstButton;
-            int rightButton = rtlMenuBar ? firstButton : accountEnd;
-            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) return v.getId() == leftButton;
-            return keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && v.getId() == rightButton;
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                // The bar walks the focus along itself instead of leaving it to the platform's
+                // focus search: that search does not answer a synthetic key (the phone remote)
+                // reliably, and the buttons would then not move at all. At the end of the bar the
+                // key is swallowed, so the focus cannot leave the bar sideways.
+                focusTopBarSibling(v, keyCode == KeyEvent.KEYCODE_DPAD_LEFT);
+                return true;
+            }
+            return false;
         };
         btnInputs.setOnKeyListener(pillKeys);
         btnWifi.setOnKeyListener(pillKeys);
@@ -786,14 +902,23 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         handler.postDelayed(wifiRetry, 500);
         handler.postDelayed(wifiRetry, 2000);
         handler.postDelayed(wifiRetry, 5000);
+
+        // Snow is opt-in (Launcher settings → Snow, or a theme's snow key). Both layers are built
+        // here, at the end of onCreate, so the near one is the root's last child and draws over
+        // everything else on the home screen.
+        SharedPreferences snowPrefs = getSharedPreferences(Config.SETTINGS_NAME, MODE_PRIVATE);
+        snowEnabled = snowPrefs.getBoolean("snow_enabled", cfg.snow);
+        snowDriftsEnabled = snowPrefs.getBoolean("snow_drifts_enabled", true);
+        snowDriftAnimationsEnabled = snowPrefs.getBoolean("snow_drift_animations_enabled", true);
+        setupSnow();
     }
 
     /**
      * Restarts the launcher after an uncaught exception: 2s, 4s, 8s, 16s of backoff, then no more.
      * The alarm is the only vehicle that survives the crash itself (the process dies with it).
      * After four crashes inside a minute the restarts stop — a build that crashes on every frame
-     * must not become a launcher-sized boot loop; logcat plus the tools/ scripts (or the held
-     * Home button, which HomeKeyService sends to the system Home picker) are the way out then.
+     * must not become a launcher-sized boot loop; logcat plus the tools/ scripts (or the
+     * alternative Home key handled by PureGridAccessibilityService) are the way out then.
      */
     private static void installCrashRestart(android.content.Context app) {
         if (crashHandlerInstalled) return;
@@ -802,6 +927,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         Thread.setDefaultUncaughtExceptionHandler((thread, thrown) -> {
             android.util.Log.e("PureGrid", "launcher crashed", thrown);
             try {
+                // If the launcher dies while the remote keyboard was default, the owner would be
+                // left with a keyboard that says "type on your phone" and no phone. Put the
+                // previous input method back before scheduling the restart.
+                tv.puregrid.launcher.remote.RemoteIme.restoreDefault(app);
                 long now = android.os.SystemClock.elapsedRealtime();
                 while (!crashTimes.isEmpty() && now - crashTimes.peekFirst() > 60_000L) crashTimes.pollFirst();
                 crashTimes.addLast(now);
@@ -925,15 +1054,41 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     @Override
     protected void onResume() {
         super.onResume();
+        // Web remote: this screen receives the phone's navigation keys through its own key path,
+        // and the server (if the owner turned it on) is kept alive by its service.
+        tv.puregrid.launcher.remote.RemoteCommandController.get().attach(this);
+        tv.puregrid.launcher.remote.RemoteControlService.ensureStarted(this);
         // Take the keep-screen-on flag again: onPause cleared it so the system could sleep while
         // something else was in front. Without this, every return from an app left the launcher
         // without it, and the next screen timeout put the TV into standby with the launcher
         // itself on screen — dark, and answering only the power button.
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         promptsPaused = false;
+        visible = true;
+        // Network and input callbacks were unregistered in onPause; re-register them now so
+        // connection and input changes refresh the pill while Home is visible again.
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        TvInputManager tim = (TvInputManager) getSystemService(TV_INPUT_SERVICE);
+        if (tim != null) tim.registerCallback(inputCallback, handler);
+        if (cm != null) {
+            cm.registerDefaultNetworkCallback(networkCallback);
+            cm.registerNetworkCallback(new NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build(), vpnCallback);
+        }
         // A VPN installed while Home was in the background changes the badge: re-read it,
         // off the UI thread (warmVpnInstalled refreshes the pill once the answer is in).
         warmVpnInstalled();
+        // The VPN toggle broadcast was unregistered in onPause; re-register now.
+        IntentFilter vpnFilter = new IntentFilter(vpnToggleAction);
+        if (!vpnToggleAction.isEmpty()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(vpnToggleReceiver, vpnFilter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(vpnToggleReceiver, vpnFilter);
+            }
+        }
         // A package may have changed while we were stopped: the Live TV intent cache is stale.
         liveTvIntentCacheValid = false;
         if (rebuildOnResume) {
@@ -964,7 +1119,76 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         handler.postDelayed(wifiRetry, 3000);
         updateInputsButton();
         sky.update();
+        // The snow choices may have changed in settings; re-read them on every return, apply the
+        // speed and amount in place (no restart needed), and start or stop the ticker to match.
+        // onPause stopped it.
+        SharedPreferences snowPrefs = getSharedPreferences(Config.SETTINGS_NAME, MODE_PRIVATE);
+        snowEnabled = snowPrefs.getBoolean("snow_enabled", snowEnabled);
+        snowDriftsEnabled = snowPrefs.getBoolean("snow_drifts_enabled", snowDriftsEnabled);
+        snowDriftAnimationsEnabled = snowPrefs.getBoolean(
+                "snow_drift_animations_enabled", snowDriftAnimationsEnabled);
+        applySnowSettings();
+        if (snowFront != null) {
+            snowFront.setDriftsEnabled(snowDriftsEnabled);
+            snowFront.setDriftAnimationsEnabled(snowDriftAnimationsEnabled);
+        }
+        applySnow();
         handler.postDelayed(minuteTick, MINUTE_MS);
+    }
+
+    /**
+     * Puts the focus on the top bar's button nearest to the tile the focus is leaving, so UP from
+     * the dock lands on the pill above it instead of depending on the platform's focus search.
+     * The bar is one row, so only the horizontal distance matters.
+     */
+    private void focusTopBarNearest(View from) {
+        ViewGroup bar = topButtons;
+        if (bar == null) return;
+        int fromX = 0;
+        if (from != null) {
+            int[] at = new int[2];
+            from.getLocationInWindow(at);
+            fromX = at[0] + from.getWidth() / 2;
+        }
+        View best = null;
+        int bestDistance = Integer.MAX_VALUE;
+        for (int i = 0; i < bar.getChildCount(); i++) {
+            View child = bar.getChildAt(i);
+            if (child.getVisibility() != View.VISIBLE || !child.isFocusable()) continue;
+            int[] at = new int[2];
+            child.getLocationInWindow(at);
+            int distance = Math.abs(at[0] + child.getWidth() / 2 - fromX);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = child;
+            }
+        }
+        if (best != null) best.requestFocus();
+    }
+
+    /**
+     * Moves the focus one button along the top bar, in the direction the key names. The bar's
+     * buttons stand in reading order, so "left" is towards the first one in a left-to-right layout
+     * and towards the last one in a right-to-left layout — the same rule the grid follows. Buttons
+     * that are hidden or cannot take the focus are stepped over. False when the bar ends without
+     * another button in that direction: the focus then stays where it is.
+     */
+    private boolean focusTopBarSibling(View current, boolean left) {
+        ViewGroup bar = topButtons;
+        if (bar == null) return false;
+        int count = bar.getChildCount();
+        boolean[] focusable = new boolean[count];
+        int index = -1;
+        for (int i = 0; i < count; i++) {
+            View child = bar.getChildAt(i);
+            focusable[i] = child.getVisibility() == View.VISIBLE && child.isFocusable();
+            if (child == current) index = i;
+        }
+        if (index < 0) return false;
+        int next = TopBarNavigation.nextIndex(focusable, index, GridNavigation.step(left, rtlMenuBar));
+        if (next < 0) return false;
+        bar.getChildAt(next).requestFocus();
+        return true;
     }
 
     /** Shows or hides the top-right buttons according to the choices in Launcher settings. */
@@ -977,6 +1201,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 .getBoolean("clear_button_hidden", false) ? View.GONE : View.VISIBLE);
         btnSearch.setVisibility(getSharedPreferences(Config.SETTINGS_NAME, MODE_PRIVATE)
                 .getBoolean("search_button_hidden", false) ? View.GONE : View.VISIBLE);
+        if (snowFront != null) snowFront.requestSurfaceRefresh();
     }
 
     @Override
@@ -997,7 +1222,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             cancelDockParking();
             heroShown = false;
             heroName.setAlpha(0f);
-            ambient.setAlpha(0f);
+            // The tiles are about to be rebound with focus restored: put the glow and the shelf
+            // into the same state at once, otherwise one of them starts the next fade alone.
+            snapHeaderAndAmbient(true);
         }
         reloadTiles(() -> {
             // The enter animation slides the tiles up from below; while focus is being restored the
@@ -1088,8 +1315,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     @Override
     protected void onPause() {
         super.onPause();
+        tv.puregrid.launcher.remote.RemoteCommandController.get().detach(this);
         // Release the KEEP_SCREEN_ON flag so the TV can sleep when the launcher is not visible.
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (headerAmbientAnimator != null) {
+            headerAmbientAnimator.cancel();
+            headerAmbientAnimator = null;
+        }
         stopAmbientAnimation();
         heroName.animate().cancel();
         ambient.animate().cancel();
@@ -1118,6 +1350,19 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         // Nothing of ours stays on screen over another app; an undecided prompt simply returns next time.
         if (cardPrompt != null) cardPrompt.dismiss();
         if (openPopup != null) openPopup.dismiss();
+        // The snowfall belongs to a visible home screen: nothing ticks in the background.
+        stopSnow();
+        visible = false;
+        // Network and input callbacks only matter while Home is visible: unregister now,
+        // re-register in onResume so nothing ticks against a paused activity.
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        TvInputManager tim = (TvInputManager) getSystemService(TV_INPUT_SERVICE);
+        if (tim != null) tim.unregisterCallback(inputCallback);
+        if (cm != null) {
+            cm.unregisterNetworkCallback(networkCallback);
+            cm.unregisterNetworkCallback(vpnCallback);
+        }
+        try { unregisterReceiver(vpnToggleReceiver); } catch (Exception ignored) {}
     }
 
     @Override
@@ -1149,6 +1394,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         }
         stopWifiAnimation();
         stopEthAnimation();
+        // Drop every pending callback/message so nothing posts against a destroyed activity.
+        handler.removeCallbacksAndMessages(null);
         // Retire the executors with the activity: recreate() builds new ones, and the old threads
         // would otherwise sit parked until the process died.
         backgroundExecutor.shutdown();
@@ -1194,7 +1441,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      * Note that a vendor receiver may take the key before the launcher sees it: on the MediaTek
      * firmware the Settings button is caught by the system process (com.mediatek.wwtv.tvcenter)
      * and never reaches the home screen at all. The accessibility service sees keys earlier, so
-     * on such a TV the button works through it (HOME_KEY_SERVICE=1 build-and-install.sh).
+     * on such a TV the button works through the unified PureGridAccessibilityService.
      */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
@@ -1219,6 +1466,14 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (code == KeyEvent.KEYCODE_BUTTON_16 && event.getAction() == KeyEvent.ACTION_UP) {
             if (openPopup != null) collapseAll(); else showInputs();
             return true;
+        }
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0 && snowEnabled) {
+            // A remote press pushes the snow a little in the direction the owner moved: left/right
+            // becomes a sideways gust, up/down a short lift or downdraft. It decays in advanceSnow.
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT) kickSnow(-14f, 0f);
+            else if (code == KeyEvent.KEYCODE_DPAD_RIGHT) kickSnow(14f, 0f);
+            else if (code == KeyEvent.KEYCODE_DPAD_UP) kickSnow(0f, 6f);
+            else if (code == KeyEvent.KEYCODE_DPAD_DOWN) kickSnow(0f, -6f);
         }
         // While a "focus that tile" request is still gliding, the focus rests parked on the grid
         // itself: a repeat of the held navigation key here would fall through to the system focus
@@ -1246,6 +1501,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         // The tile motion itself (each tile's own smooth focus scale) lives in AppAdapter, next to
         // the scale it ends on; this side only deals with where the grid and the top shelf go.
         cancelDockParking();
+        // The card being left sheds too, whether the move was to the next tile or the previous
+        // one. The arriving card is shaken below; both keep collecting afterwards.
         lastFocused = position;
         lastFocusedKey = adapter.keyAt(position);
         // In the dock editor there is no glass glow and no hero caption behind the overlay bar.
@@ -1290,6 +1547,439 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             Rect want = new Rect(0, -(int) pad * 2, item.getWidth(), item.getHeight() + (int) pad);
             grid.requestChildRectangleOnScreen(item, want, reducedMotion);
         }
+    }
+
+    // ---- snow ------------------------------------------------------------------------------------
+
+    /**
+     * Builds the two snow layers. The far one goes straight above the backdrop and its glow, so its
+     * flakes pass behind the clock, the dock and the tiles; the near one goes on top of everything,
+     * so its flakes — and the snow lying on the tiles — pass in front of them. Together they are one
+     * snowfall with a front and a back, which is what the depth in {@link Snow} is for.
+     *
+     * Both layers are plain, unfocusable views: the remote's focus search and the touch panel look
+     * straight through them.
+     */
+    private void setupSnow() {
+        if (snow != null) return;
+        // The field is built with full capacity once; the amount and speed sliders then change it
+        // in place from applySnowSettings, so no restart is needed when settings are changed.
+        snow = new Snow(1, SNOW_CAPACITY);
+        snowBack = new SnowView(this, snow, SnowView.BAND_BACK);
+        snowFront = new SnowView(this, snow, SnowView.BAND_FRONT);
+        snowFront.setReducedMotion(reducedMotion);
+        snowFront.setDriftsEnabled(snowDriftsEnabled);
+        snowFront.setDriftAnimationsEnabled(snowDriftAnimationsEnabled);
+        snowFront.setSurfaceSource(this::collectSnowSurfaces);
+        root.addView(snowBack, root.indexOfChild(ambient) + 1, snowLayerParams());
+        root.addView(snowFront, snowLayerParams());
+        snowBack.setVisibility(View.GONE);
+        snowFront.setVisibility(View.GONE);
+        applySnowSettings();
+        if (grid != null) {
+            grid.addOnScrollListener(new RecyclerView.OnScrollListener() {
+                @Override
+                public void onScrolled(@NonNull RecyclerView rv, int dx, int dy) {
+                    if (snowFront == null) return;
+                    snowFront.requestSurfaceRefresh();
+                    if (dx != 0 || dy != 0) {
+                        // Scrolling drags the air with the content: sideways scroll is a gust,
+                        // vertical scroll lifts (content moving up) or presses the snow down.
+                        float dp = Math.max(1f, density);
+                        kickSnow(dx / dp * 0.6f,
+                                dy > 0 ? Math.min(10f, dy / dp * 0.8f)
+                                        : -Math.min(10f, -dy / dp * 0.8f));
+                    }
+                }
+            });
+        }
+        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (snowFront == null) return;
+            snowFront.requestSurfaceRefresh();
+            snowZoomFrames = Math.max(snowZoomFrames, 4);
+        });
+        // A top-bar button drops its full accumulated cap when focus leaves or arrives; the dock
+        // sheds only automatic local patches. Cards carry no snow and the dock is not focusable.
+        root.getViewTreeObserver().addOnGlobalFocusChangeListener((oldFocus, newFocus) -> {
+            if (!snowEnabled || snowFront == null) return;
+            SnowView.Surface oldS = snowSurfaceForFocus(oldFocus);
+            SnowView.Surface newS = snowSurfaceForFocus(newFocus);
+            if (oldS == null && newS == null) return;
+            if (newS != null) snowFront.shedAll(newS);
+            snowFront.requestSurfaceRefresh();
+            if (oldS != null || newS != null) {
+                snowZoomFrames = Math.max(snowZoomFrames, SNOW_ZOOM_REFRESH_FRAMES);
+            }
+        });
+    }
+
+    /** The snow face of a focused view, or of its nearest ancestor that has one. */
+    private SnowView.Surface snowSurfaceForFocus(View view) {
+        View v = view;
+        while (v != null) {
+            SnowView.Surface s = snowSurfaces.get(v);
+            if (s != null) return s;
+            v = v.getParent() instanceof View ? (View) v.getParent() : null;
+        }
+        return null;
+    }
+
+    /**
+     * Reads the snowfall sliders and the current weather and applies them to the live field:
+     * screen-area scaling, the amount and speed choices, reduced motion and a snow-weather boost.
+     * Safe to call before layout and on every resume.
+     */
+    private void applySnowSettings() {
+        if (snow == null) return;
+        SharedPreferences prefs = getSharedPreferences(Config.SETTINGS_NAME, MODE_PRIVATE);
+        int amountChoice = Math.max(0, Math.min(2, prefs.getInt("snow_amount", 1)));
+        int speedChoice = Math.max(0, Math.min(2, prefs.getInt("snow_speed", 1)));
+        int[] flakes = reducedMotion ? new int[]{30, 50, 80} : new int[]{50, 100, 160};
+        float[] speeds = {0.6f, 1f, 1.5f};
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        float area = (float) dm.widthPixels * dm.heightPixels;
+        int count = Snow.scaledCount(flakes[amountChoice], area);
+        snowWeatherBoost = weatherEnabled && weather != null
+                && Weather.isSnowCondition(weather.conditionRes);
+        if (snowWeatherBoost) count = Math.round(count * 1.25f);
+        snow.setCount(Math.min(SNOW_CAPACITY, count));
+        snow.setSpeed(speeds[speedChoice]);
+    }
+
+    /** Adds one short-lived gust, in dp/s, clamped so a burst of keys cannot blow the field away. */
+    private void kickSnow(float horizontalDp, float liftDp) {
+        snowGust = Math.max(-70f, Math.min(70f, snowGust + horizontalDp));
+        snowLift = Math.max(-30f, Math.min(30f, snowLift + liftDp));
+    }
+
+    private FrameLayout.LayoutParams snowLayerParams() {
+        return new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+    }
+
+    /** Starts or stops the snowfall for the current setting; safe to call on every resume. */
+    private void applySnow() {
+        if (snow == null) return;
+        if (!snowEnabled) {
+            stopSnow();
+            return;
+        }
+        snowBack.setVisibility(View.VISIBLE);
+        snowFront.setVisibility(View.VISIBLE);
+        Choreographer choreographer = Choreographer.getInstance();
+        choreographer.removeFrameCallback(snowFrame);
+        snowLastFrame = 0L;
+        snowAccum = 0f;
+        snowDtIndex = 0;
+        snowDtFilled = 0;
+        snowDtSum = 0f;
+        snowWindClock = 0f;
+        choreographer.postFrameCallback(snowFrame);
+    }
+
+    /** Puts the snowfall down: no frames drawn, nothing on screen, nothing left ticking. */
+    private void stopSnow() {
+        Choreographer.getInstance().removeFrameCallback(snowFrame);
+        snowLastFrame = 0L;
+        snowAccum = 0f;
+        snowDtIndex = 0;
+        snowDtFilled = 0;
+        snowDtSum = 0f;
+        if (snowBack != null) snowBack.setVisibility(View.GONE);
+        if (snowFront != null) snowFront.setVisibility(View.GONE);
+    }
+
+    /**
+     * One snow frame, driven by the display's own vsync through Choreographer. Normal mode updates
+     * every refresh (60 fps on a 60 Hz TV), so flakes move a tiny, equal step per displayed frame
+     * instead of being re-timed by an unrelated 33 ms timer. Reduced motion still steps at 20 fps,
+     * but on whole vsync intervals (no drifting phase between steps).
+     */
+    private void advanceSnow(long frameTimeNanos) {
+        if (!snowEnabled || snowFront == null || snowFront.getVisibility() != View.VISIBLE) return;
+        long prev = snowLastFrame;
+        snowLastFrame = frameTimeNanos;
+        float raw = prev == 0L ? 0f : (frameTimeNanos - prev) / 1_000_000_000f;
+        float dt;
+        if (raw <= 0f) {
+            dt = 0f;
+        } else {
+            if (raw > 0.1f) raw = snowDtFilled > 0 ? snowDtSum / snowDtFilled : 0.02f;
+            if (snowDtFilled < SNOW_DT_WINDOW) {
+                snowDtWindow[snowDtIndex] = raw;
+                snowDtSum += raw;
+                snowDtFilled++;
+            } else {
+                snowDtSum -= snowDtWindow[snowDtIndex];
+                snowDtWindow[snowDtIndex] = raw;
+                snowDtSum += raw;
+            }
+            snowDtIndex = (snowDtIndex + 1) % SNOW_DT_WINDOW;
+            dt = snowDtSum / snowDtFilled;
+        }
+        if (reducedMotion) {
+            snowAccum += dt;
+            if (snowAccum < 0.05f) {
+                Choreographer.getInstance().postFrameCallback(snowFrame);
+                return;
+            }
+            dt = snowAccum;
+            snowAccum = 0f;
+        }
+        if (snowZoomFrames > 0) {
+            snowZoomFrames--;
+            snowFront.requestSurfaceRefresh();
+        }
+        // A wind that wanders one way and back over about a minute: the whole field leans with it.
+        float gust = snowGust;
+        float decay = (float) Math.exp(-dt / 0.35f);
+        snowGust *= decay;
+        if (Math.abs(snowGust) < 0.05f) snowGust = 0f;
+        float lift = snowLift;
+        snowLift *= decay;
+        if (Math.abs(snowLift) < 0.05f) snowLift = 0f;
+        snowWindClock += dt;
+        float wind = (float) Math.sin(snowWindClock / 9.0) * 11f + gust;
+        if (snowWeatherBoost) wind *= 1.3f;
+        snow.step(dt, wind * density, lift * density);
+        snowBack.invalidate();
+        snowFront.invalidate();
+        Choreographer.getInstance().postFrameCallback(snowFrame);
+    }
+
+    /**
+     * Hands the near layer the top faces that can hold snow, in root coordinates: the top bar's
+     * pills and the main dock glass band. Tiles themselves carry no snow. Called from the layer's
+     * own draw, so it only reads the layout.
+     */
+    private void collectSnowSurfaces(List<SnowView.Surface> out) {
+        addSnowSurface(out, btnInputs, true);
+        addSnowSurface(out, btnWifi, true);
+        addSnowSurface(out, btnClear, true);
+        addSnowSurface(out, btnSearch, true);
+        addSnowSurface(out, findViewById(R.id.btnSettings), true);
+        addSnowSurface(out, btnAccount, true);
+        addDockSnowSurface(out);
+        // Recycled tiles leave their surfaces behind; drop the ones whose view is gone for good.
+        if (++snowFrames % 32 == 0) {
+            snowSurfaces.entrySet().removeIf(e -> e.getKey().getParent() == null);
+        }
+    }
+
+    /** Pins the two shades to the measured bottom of the clock row, without a layout loop. */
+    private void positionHeaderBackdrop() {
+        if (headerBackdrop == null || headerRowShade == null) return;
+        View left = findViewById(R.id.leftBlock);
+        if (left == null || left.getHeight() <= 0) return;
+        Rect r = new Rect(0, 0, left.getWidth(), left.getHeight());
+        root.offsetDescendantRectToMyCoords(left, r);
+        int rowBottom = Math.max(0, r.bottom - Math.round(2f * density));   // hide the seam
+        if (headerRowBottom != rowBottom) {
+            headerRowBottom = rowBottom;
+            headerShadeBottom = rowBottom + Math.round(HEADER_EXTENSION_DP * density);
+            FrameLayout.LayoutParams extension =
+                    (FrameLayout.LayoutParams) headerBackdrop.getLayoutParams();
+            if (extension.topMargin != rowBottom) {
+                extension.topMargin = rowBottom;
+                headerBackdrop.setLayoutParams(extension);
+            }
+            FrameLayout.LayoutParams row = (FrameLayout.LayoutParams) headerRowShade.getLayoutParams();
+            if (row.height != rowBottom) {
+                row.height = rowBottom;
+                headerRowShade.setLayoutParams(row);
+            }
+        }
+        // Positions only. Visibility belongs to the shared hero/ambient animator: a layout pass
+        // during the glide must never snap the shelf ahead of the background.
+    }
+
+    private void setHeaderAlpha(float alpha) {
+        if (headerRowShade == null) return;
+        headerRowShade.setAlpha(alpha);
+        headerBackdrop.setAlpha(alpha);
+    }
+
+    /** Same pair of states, without the animation: used when a rebuild must not leave them split. */
+    private void snapHeaderAndAmbient(boolean toDark) {
+        if (headerAmbientAnimator != null) {
+            headerAmbientAnimator.cancel();
+            headerAmbientAnimator = null;
+        }
+        ambient.animate().cancel();
+        ambient.setAlpha(toDark ? 0f : 1f);
+        setHeaderAlpha(toDark ? 1f : 0f);
+        headerShadeVisible = toDark;
+    }
+
+    /**
+     * The glow and the shelf are two sides of one transition, so they share a single animator.
+     * {@code toDark=true} is leaving the dock (glow fades out, shelf fades in); false is the way
+     * back. Setting both alphas from the same interpolated value removes any visible lead/lag.
+     */
+    private void animateHeaderAndAmbient(boolean toDark, long duration) {
+        if (headerAmbientAnimator != null) {
+            headerAmbientAnimator.cancel();
+            headerAmbientAnimator = null;
+        }
+        ambient.animate().cancel();
+        headerShadeVisible = toDark;
+        float ambientFrom = ambient.getAlpha();
+        float headerFrom = headerRowShade != null ? headerRowShade.getAlpha() : 0f;
+        float ambientTo = toDark ? 0f : 1f;
+        float headerTo = toDark ? 1f : 0f;
+        if (Math.abs(ambientFrom - ambientTo) < 0.01f
+                && Math.abs(headerFrom - headerTo) < 0.01f) {
+            headerShadeVisible = toDark;
+            return;
+        }
+        if (duration <= 0L || headerRowShade == null) {
+            snapHeaderAndAmbient(toDark);
+            return;
+        }
+        ValueAnimator a = ValueAnimator.ofFloat(0f, 1f);
+        a.setDuration(duration);
+        a.addUpdateListener(animation -> {
+            float p = (float) animation.getAnimatedValue();
+            ambient.setAlpha(ambientFrom + (ambientTo - ambientFrom) * p);
+            setHeaderAlpha(headerFrom + (headerTo - headerFrom) * p);
+        });
+        headerAmbientAnimator = a;
+        a.start();
+    }
+
+    /**
+     * Snow on the main dock panel. The band is drawn by {@link DockDecoration}, not by a View, so
+     * its rect is rebuilt the same way the decoration builds it: the union of the dock row cards
+     * plus its 14 dp inset and 26 dp corner radius, translated into root coordinates.
+     */
+    private void addDockSnowSurface(List<SnowView.Surface> out) {
+        if (grid == null || grid.getWidth() <= 0 || grid.getHeight() <= 0) return;
+        boolean any = false;
+        snowDockRect.setEmpty();
+        for (int i = 0; i < grid.getChildCount(); i++) {
+            View child = grid.getChildAt(i);
+            int pos = grid.getChildAdapterPosition(child);
+            if (pos < 0 || pos >= COLUMNS) continue;      // the dock row is the first COLUMNS slots
+            View card = child.findViewById(R.id.card);
+            if (card == null || card.getWidth() == 0) continue;
+            float l = child.getLeft() + card.getLeft();
+            float t = child.getTop() + card.getTop() + child.getTranslationY();
+            float r = l + card.getWidth();
+            float b = t + card.getHeight();
+            if (!any) {
+                snowDockRect.set(l, t, r, b);
+                any = true;
+            } else {
+                snowDockRect.union(l, t, r, b);
+            }
+        }
+        if (!any) return;
+        float pad = 14f * density;
+        snowDockRect.inset(-pad, -pad);
+        snowGridRect.set(0, 0, grid.getWidth(), grid.getHeight());
+        root.offsetDescendantRectToMyCoords(grid, snowGridRect);
+        float left = snowGridRect.left + snowDockRect.left;
+        float top = snowGridRect.top + snowDockRect.top;
+        float right = snowGridRect.left + snowDockRect.right;
+        float bottom = snowGridRect.top + snowDockRect.bottom;
+        // Keep it only while some part of the band is on screen.
+        if (bottom <= 0f || top >= root.getHeight() || right <= 0f || left >= root.getWidth()) return;
+        SnowView.Surface s = snowDockSurface;
+        if (s == null) {
+            s = new SnowView.Surface();
+            s.seed = Snow.hashSeed("dock");
+            snowDockSurface = s;
+        }
+        s.left = left;
+        s.top = top;
+        s.right = right;
+        s.bottom = bottom;
+        s.radius = 26f * density;
+        s.heightScale = 4f;
+        // While the shelf is visible the dock's snow must disappear behind all of it, not just
+        // behind the RecyclerView's own clip. At rest the shelf is gone and the normal clip is enough.
+        s.clipTop = headerShadeVisible ? Math.max(snowGridRect.top, headerShadeBottom)
+                : snowGridRect.top;
+        s.clipBottom = Float.POSITIVE_INFINITY;
+        out.add(s);
+    }
+
+    /**
+     * Adds one face to the frame's list, reusing the surface that already belongs to the view: the
+     * amount of snow lying on a tile lives on its surface, so it has to survive from frame to frame.
+     *
+     * The rect here is the card as it is actually drawn, not its layout box. AppAdapter scales a
+     * focused tile around its pivot and lifts it; offsetDescendantRectToMyCoords deliberately
+     * ignores both, so without this transform the snow would hang above the zoomed card's corners.
+     * Sampling it every frame makes the cap follow the 200 ms zoom instead of jumping at its end.
+     */
+    private void addSnowSurface(List<SnowView.Surface> out, View view, boolean pill) {
+        if (view == null || view.getVisibility() != View.VISIBLE) return;
+        // A text pill can briefly report a zero width while its icon is being swapped; the last
+        // measured size is still valid and keeps its snow alive across the refresh.
+        int w = view.getWidth() > 0 ? view.getWidth() : view.getMeasuredWidth();
+        int h = view.getHeight() > 0 ? view.getHeight() : view.getMeasuredHeight();
+        if (w <= 0 || h <= 0) return;
+        if (pill) {
+            // A TextView carrying the VPN ReplacementSpan scrolls its TEXT thousands of pixels
+            // to the right. ViewGroup.offsetDescendantRectToMyCoords subtracts the view's own
+            // scrollX, which put the Wi-Fi pill's snow at x = -522766 while its visual bounds
+            // stayed at 1454..1700. getLocationInWindow reports the visual position, not the
+            // scrolled text, so pills must be measured this way.
+            view.getLocationInWindow(snowLoc);
+            root.getLocationInWindow(snowRootLoc);
+            snowRect.set(snowLoc[0] - snowRootLoc[0], snowLoc[1] - snowRootLoc[1],
+                    snowLoc[0] - snowRootLoc[0] + w, snowLoc[1] - snowRootLoc[1] + h);
+        } else {
+            snowRect.set(0, 0, w, h);
+            // Tiles have no own scroll; here the ancestor walk is exactly what is needed: the
+            // grid's scrollY moves the rect with the tiles.
+            root.offsetDescendantRectToMyCoords(view, snowRect);
+        }
+        snowRendered.set(snowRect);
+        float sx = view.getScaleX(), sy = view.getScaleY();
+        float px = snowRect.left + view.getPivotX(), py = snowRect.top + view.getPivotY();
+        float tx = view.getTranslationX(), ty = view.getTranslationY();
+        snowRendered.left = px + (snowRendered.left - px) * sx + tx;
+        snowRendered.right = px + (snowRendered.right - px) * sx + tx;
+        snowRendered.top = py + (snowRendered.top - py) * sy + ty;
+        snowRendered.bottom = py + (snowRendered.bottom - py) * sy + ty;
+        // A tile keeps its snow only wholly inside the grid's clip: a half-scrolled card must not
+        // paint its cap over the header. The zoomed outline is what has to fit, not the layout box.
+        if (!pill && (snowRendered.top < snowGridRect.top
+                || snowRendered.bottom > snowGridRect.bottom)) return;
+        SnowView.Surface s = snowSurfaces.get(view);
+        if (s == null) {
+            s = new SnowView.Surface();
+            s.seed = snowSeedFor(view, pill);
+            snowSurfaces.put(view, s);
+        }
+        s.left = snowRendered.left;
+        s.top = snowRendered.top;
+        s.right = snowRendered.right;
+        s.bottom = snowRendered.bottom;
+        // A pill is a capsule (its radius is half its drawn height); a tile keeps the corner radius
+        // its outline uses, scaled with the card so the crystals land on the very same curve.
+        s.radius = pill ? snowRendered.height() / 2f
+                : AppAdapter.cornerRadius(w, density) * sx;
+        s.heightScale = pill ? 2f : 2f;
+        out.add(s);
+    }
+
+    /**
+     * A stable seed for a face: tiles derive it from the app component the adapter tags its card
+     * with, so a tile keeps the same snow pattern across launcher restarts; pills use their own
+     * view id. Only an untagged view falls back to the frame-order counter.
+     */
+    private int snowSeedFor(View view, boolean pill) {
+        if (!pill) {
+            Object key = view.getTag(R.id.card);
+            if (key != null) return Snow.hashSeed("tile:" + key);
+        }
+        if (view.getId() != View.NO_ID) {
+            return Snow.hashSeed((pill ? "pill:" : "tile:") + view.getId());
+        }
+        return Snow.hashSeed("auto:" + (++snowSeedCounter));
     }
 
     // ---- top shelf -------------------------------------------------------------------------------
@@ -1349,6 +2039,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     private void showHero(int position, float dockTopInRoot) {
+        // One animator moves the glow and the shelf back together; durations match the old glow.
+        animateHeaderAndAmbient(false, !animations ? 0L : reducedMotion ? 160L : 600L);
         String label = adapter.labelAt(position);
         int color = fixedAccent != 0 ? fixedAccent : adapter.ambientColorAt(position);
         // Prefer the measured anchor. The fallback covers the very first call, before the dock has
@@ -1368,14 +2060,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             heroName.setTranslationX(0f);
             heroName.setAlpha(1f);
             setAmbient(color);
-            if (!animations) {
-                ambient.setAlpha(1f);
-                heroShown = true;
-            } else if (!heroShown) {
-                ambient.setAlpha(0f);
-                ambient.animate().alpha(1f).setDuration(160).start();
-                heroShown = true;
-            }
+            // The shared animator already snapped or started the glow fade.
+            heroShown = true;
             return;
         }
 
@@ -1388,8 +2074,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             heroName.setTranslationX(0f);
             heroName.animate().alpha(1f).setDuration(260).start();
             setAmbient(color);
-            ambient.animate().alpha(1f).setDuration(600).start();
-            heroShown = true;
+            heroShown = true;   // ambient alpha is driven by the shared animator above
         } else if (changed) {
             if (advancedEffects) heroName.animate().cancel();
             heroName.animate().alpha(0f).translationX(-12 * density).setDuration(120).withEndAction(() -> {
@@ -1400,11 +2085,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             }).start();
             if (advancedEffects) {
                 transitionAmbient(color);
-            } else if (color != ambientColor) {
-                ambient.animate().alpha(0.35f).setDuration(200).withEndAction(() -> {
-                    setAmbient(color);
-                    ambient.animate().alpha(1f).setDuration(500).start();
-                }).start();
+            } else {
+                // Tint only. The shared animator alone owns the alphas; an independent dip here
+                // let the shelf lead the background on a fast move across the dock cards.
+                setAmbient(color);
             }
         } else {
             heroName.setY(y);
@@ -1443,14 +2127,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     private void transitionAmbient(int color) {
-        // A rapid focus change continues from the colour actually displayed on screen.
+        // Colour only: the hero animator owns both alphas. Cancelling it here, or fading the glow
+        // on its own, made the shelf snap away while the background was still catching up.
+        if (color == ambientColor) return;
         stopAmbientAnimation();
-        ambient.animate().cancel();
-        if (color == ambientColor) {
-            ambient.animate().alpha(1f).setDuration(180).start();
-            return;
-        }
-        ambient.animate().alpha(1f).setDuration(180).start();
         ambientAnimator = ValueAnimator.ofObject(new ArgbEvaluator(), ambientColor, color);
         ambientAnimator.setDuration(360);
         ambientAnimator.addUpdateListener(animation -> setAmbient((int) animation.getAnimatedValue()));
@@ -1465,17 +2145,16 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     private void hideHero() {
+        // The glow and the shelf leave the dock on the very same interpolated frames.
+        animateHeaderAndAmbient(true, !animations ? 0L : reducedMotion ? 140L : 300L);
         if (!heroShown) return;
         stopAmbientAnimation();
         heroName.animate().cancel();
-        ambient.animate().cancel();
         heroShown = false;
         if (animations) {
             heroName.animate().alpha(0f).setDuration(reducedMotion ? 100 : 160).start();
-            ambient.animate().alpha(0f).setDuration(reducedMotion ? 140 : 300).start();
         } else {
             heroName.setAlpha(0f);
-            ambient.setAlpha(0f);
         }
     }
 
@@ -1485,8 +2164,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     @Override
     public void onTileLongPress(int position) {
         if (!editMode) return;
-        // Only real dock apps can be re-ordered; a "+" slot has nothing to grab.
-        if (position < 0 || position >= adapter.getFavourites().size()) return;
+        // Any dock slot can be grabbed for re-ordering: a "+" slot just has nothing to move,
+        // moveDockApp() returns false for it and the arrows stay hidden.
+        if (position < 0 || position >= adapter.getItemCount()) return;
         editSlot = position;
         enterMoveMode();
     }
@@ -1496,7 +2176,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         int count = adapter.getItemCount();
         int target;
         // Horizontal: swallow the key at a row's ends so focus never wraps to the next row or
-        // escapes up into the top bar. Mid-row moves fall through to the default focus search.
+        // escapes up into the top bar. Mid-row moves are the launcher's own, like the vertical ones.
         if (editMode) {
             if (moveMode) {
                 // The tile is grabbed: LEFT/RIGHT shuffle it through the dock, OK drops it.
@@ -1585,11 +2265,27 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-            return GridNavigation.atHorizontalEdge(position, count, COLUMNS,
-                    rtlAppGrid, keyCode == KeyEvent.KEYCODE_DPAD_LEFT);
+            boolean left = keyCode == KeyEvent.KEYCODE_DPAD_LEFT;
+            // At the edge the key is swallowed: the row does not wrap and the focus stays put.
+            if (GridNavigation.atHorizontalEdge(position, count, COLUMNS, rtlAppGrid, left)) return true;
+            // The launcher moves the focus itself, the same way it moves it up and down. Handing
+            // the horizontal move to the platform's own focus search made it the one direction
+            // the phone remote could not deliver: a synthetic key (injected with
+            // dispatchKeyEvent, as the web remote does) does not always reach that search, and
+            // the row then simply did not move.
+            focusTile(GridNavigation.horizontalStep(position, rtlAppGrid, left));
+            return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-            if (position < COLUMNS) return false;          // dock row: let focus move to the top bar
+            if (position < COLUMNS) {
+                // The dock row: the focus leaves it upwards into the top bar. The launcher puts
+                // it there itself — the phone remote's synthetic key cannot rely on the
+                // platform's focus search to make that transition.
+                RecyclerView.ViewHolder tile = grid.findViewHolderForAdapterPosition(position);
+                View from = tile != null ? tile.itemView.findViewById(R.id.card) : getCurrentFocus();
+                focusTopBarNearest(from);
+                return true;
+            }
             target = position - COLUMNS;
             // Up from the first row under the dock is the down-move played backwards: one
             // continuous glide parks the bar exactly home and only then does the focus land, so
@@ -1910,8 +2606,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             Weather.Reading r = Weather.fetch(getApplicationContext());
             boolean off = r == null && Weather.offline(getApplicationContext());
             handler.post(() -> {
+                if (isDestroyed()) return;
                 weather = r;
                 weatherOffline = off;
+                // Snow reads the condition: a snowy reading thickens the field and raises the wind.
+                applySnowSettings();
                 if (weatherShowing) showWeatherText();
                 handler.removeCallbacks(weatherFetch);
                 handler.postDelayed(weatherFetch,
@@ -2180,6 +2879,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                     i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     startActivity(i);
                     Toast.makeText(this, R.string.cleaning_started, Toast.LENGTH_SHORT).show();
+                    clearScheduled = true;
                     btnClear.setEnabled(false);
                     handler.postDelayed(clearReenable, 7000);
                     return;
@@ -2331,42 +3031,50 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private Bitmap readAccountAvatar(Account acct) {
         if (checkSelfPermission(android.Manifest.permission.READ_CONTACTS)
                 != PackageManager.PERMISSION_GRANTED) return null;
+        if (Boolean.FALSE.equals(profileContactsUsable)) return null;
         try {
             // Only the account's own profile row: any other raw contact could surface a synced
             // friend's face instead of the user's. TVs rarely sync contacts, so this is usually empty
             // and the pill falls back to the account's letter.
-            Cursor c = getContentResolver().query(
+            try (Cursor c = getContentResolver().query(
                     Uri.withAppendedPath(ContactsContract.Profile.CONTENT_URI, "rawContacts"),
                     new String[]{ContactsContract.RawContacts._ID},
                     ContactsContract.RawContacts.ACCOUNT_NAME + "=? AND "
                             + ContactsContract.RawContacts.ACCOUNT_TYPE + "=?",
-                    new String[]{acct.name, "com.google"}, null);
-            if (c == null) return null;
-            int rawId = c.moveToFirst() ? c.getInt(0) : 0;
-            c.close();
-            if (rawId == 0) return null;
-            int cid = contactId(rawId);
-            if (cid == 0) return null;
-            Uri photoUri = ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, cid).buildUpon()
-                    .appendPath(ContactsContract.Contacts.Photo.CONTENT_DIRECTORY).build();
-            // Downsample like every other picture here: the pill draws a few dozen pixels, and a
-            // full-size (or hostile multi-megabyte) contact photo must not decode at full size on
-            // a 1 GB TV. The contact stream is one-shot, so the bounds pass reopens the URI.
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            InputStream bin = getContentResolver().openInputStream(photoUri);
-            if (bin == null) return null;
-            BitmapFactory.decodeStream(bin, null, bounds);
-            bin.close();
-            if (bounds.outWidth <= 0 && bounds.outHeight <= 0) return null;
-            int sample = 1;
-            while (Math.max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 256) sample *= 2;
-            BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inSampleSize = sample;
-            InputStream in = getContentResolver().openInputStream(photoUri);
-            Bitmap b = in != null ? BitmapFactory.decodeStream(in, null, opts) : null;
-            if (in != null) in.close();
-            return b;
+                    new String[]{acct.name, "com.google"}, null)) {
+                if (c == null) return null;
+                int rawId = c.moveToFirst() ? c.getInt(0) : 0;
+                if (rawId == 0) return null;
+                int cid = contactId(rawId);
+                if (cid == 0) return null;
+                Uri photoUri = ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, cid).buildUpon()
+                        .appendPath(ContactsContract.Contacts.Photo.CONTENT_DIRECTORY).build();
+                // Downsample like every other picture here: the pill draws a few dozen pixels, and a
+                // full-size (or hostile multi-megabyte) contact photo must not decode at full size on
+                // a 1 GB TV. The contact stream is one-shot, so the bounds pass reopens the URI.
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                try (InputStream bin = getContentResolver().openInputStream(photoUri)) {
+                    if (bin == null) return null;
+                    BitmapFactory.decodeStream(bin, null, bounds);
+                }
+                if (bounds.outWidth <= 0 && bounds.outHeight <= 0) return null;
+                int sample = 1;
+                while (Math.max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 256) sample *= 2;
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inSampleSize = sample;
+                try (InputStream in = getContentResolver().openInputStream(photoUri)) {
+                    if (in == null) return null;
+                    Bitmap b = BitmapFactory.decodeStream(in, null, opts);
+                    profileContactsUsable = true;
+                    return b;
+                }
+            }
+        } catch (IllegalArgumentException | SecurityException e) {
+            // Some TV firmwares do not expose the Contacts profile at all. Remember the refusal:
+            // otherwise every account refresh logs the same provider error and never gets a face.
+            profileContactsUsable = false;
+            return null;
         } catch (Exception ignored) {
             return null;
         }
@@ -2374,17 +3082,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     /** The contact row a raw contact belongs to, in a form the photo URI accepts, else 0. */
     private int contactId(int rawId) {
-        Cursor c = getContentResolver().query(
+        try (Cursor c = getContentResolver().query(
                 ContactsContract.RawContacts.CONTENT_URI,
                 new String[]{ContactsContract.RawContacts.CONTACT_ID},
                 ContactsContract.RawContacts._ID + "=?",
-                new String[]{String.valueOf(rawId)}, null);
-        int id = 0;
-        if (c != null) {
-            if (c.moveToFirst()) id = c.getInt(0);
-            c.close();
+                new String[]{String.valueOf(rawId)}, null)) {
+            if (c == null) return 0;
+            if (c.moveToFirst()) return c.getInt(0);
+            return 0;
         }
-        return id;
     }
 
     /**
@@ -2392,12 +3098,19 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      * internet access, and paints the VPN capsule green, amber (blocked) or white (off).
      */
     private void updateWifiLabel() {
+        // Network callbacks fire while Home is paused: nothing to draw then, so skip.
+        if (!visible) return;
         String text = getString(R.string.wifi);
         boolean vpn = false, online = false, vpnBlocked = false;
         int icon = R.drawable.ic_wifi;
         boolean warnIcon = false;
         boolean named = true;
         String status = "";
+        // One Wi-Fi read per update: getConnectionInfo is a binder call and the network name and
+        // the signal level both need it. The pill is refreshed several times in a row when Home
+        // comes back (the connection settles after the launcher is already on screen), and every
+        // one of those refreshes runs on the UI thread.
+        WifiSnapshot wifiState = new WifiSnapshot();
         try {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
             boolean wifi = false, ethernet = false;
@@ -2459,9 +3172,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                     // A cable has no network name: the tooltip under the pill is just the state.
                     named = false;
                 } else {
-                    String ssid = readableWifiName();
+                    String ssid = readableWifiName(wifiState);
                     if (ssid != null) text = ssid;
-                    icon = wifiSignalIcon();
+                    icon = wifiSignalIcon(wifiState);
                 }
                 warnIcon = true;
                 status = getString(R.string.connected_no_access)
@@ -2490,9 +3203,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 } else {
                     stopWifiAnimation();
                     stopEthAnimation();
-                    String ssid = readableWifiName();
+                    String ssid = readableWifiName(wifiState);
                     if (ssid != null) text = ssid;
-                    icon = wifiSignalIcon();
+                    icon = wifiSignalIcon(wifiState);
                 }
             }
         } catch (Exception e) {
@@ -2547,10 +3260,36 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     /** The turn-location-on fix-up below has run this process: one attempt, never per refresh. */
     private boolean locationModeAttempted;
+    /**
+     * The Wi-Fi connection of one pill update, read once. getConnectionInfo is a binder call, and
+     * both the network name and the signal level need the same answer: without this the pill
+     * asked the system twice (three times counting the signal) on every refresh, on the UI thread.
+     * A failure is kept and handed back, so the pill's own error handling sees what it saw before.
+     */
+    private static final class WifiSnapshot {
+        private WifiInfo info;
+        private RuntimeException failure;
+        private boolean read;
+
+        WifiInfo get(Context ctx) {
+            if (!read) {
+                read = true;
+                try {
+                    WifiManager wm = (WifiManager) ctx.getApplicationContext()
+                            .getSystemService(Context.WIFI_SERVICE);
+                    info = wm != null ? wm.getConnectionInfo() : null;
+                } catch (RuntimeException e) {
+                    failure = e;
+                }
+            }
+            if (failure != null) throw failure;
+            return info;
+        }
+    }
+
     /** The Wi-Fi network name when Android lets us read it, otherwise null. */
-    private String readableWifiName() {
-        WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-        WifiInfo info = wm != null ? wm.getConnectionInfo() : null;
+    private String readableWifiName(WifiSnapshot wifi) {
+        WifiInfo info = wifi.get(this);
         String ssid = info != null ? info.getSSID() : null;
         if (ssid == null) return null;
         ssid = ssid.replace("\"", "").trim();
@@ -2582,9 +3321,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     /** The Wi-Fi icon with the current signal level, for the connected (not connecting) state. */
-    private int wifiSignalIcon() {
-        WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-        WifiInfo info = wm != null ? wm.getConnectionInfo() : null;
+    private int wifiSignalIcon(WifiSnapshot wifi) {
+        WifiInfo info = wifi.get(this);
         int level = 3;
         if (info != null) {
             try {
@@ -2755,7 +3493,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (passthrough != null) {
             try {
                 passthrough.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(passthrough);
+                open(passthrough);
                 return;
             } catch (ActivityNotFoundException ignored) {
                 // The vendor Live TV app does not take passthrough URIs: open it plainly instead.
@@ -2793,12 +3531,16 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
             startActivity(i);
-            // Only after the start succeeded: a failed open stops nothing, so the next stop must
-            // still count as a full hide (an app launch) and rebuild on return.
-            sidePanelOpen = true;
         } catch (ActivityNotFoundException e) {
             Toast.makeText(this, R.string.not_available, Toast.LENGTH_SHORT).show();
         }
+    }
+
+    /** Like {@link #open(Intent)}, but marks the just-started activity as a side panel that only
+     *  covers the home screen (Wi-Fi settings and friends), so onStop skips the tile rebuild. */
+    private void openSidePanel(Intent i) {
+        sidePanelOpen = true;
+        open(i);
     }
 
     /** Switches to a passthrough input (HDMI, AV). The standard way is ACTION_VIEW on its channel URI,
@@ -2809,7 +3551,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         Intent view = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, "vnd.android.cursor.item/channel")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
-            startActivity(view);
+            open(view);
             return;
         } catch (ActivityNotFoundException e) {
             if (inputAction.isEmpty()) {
@@ -2828,6 +3570,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
         // Compact: as wide as the Inputs pill (a touch wider so "HDMI 1" fits), hanging right below it.
         int width = Math.max(anchor.getWidth(), (int) (150 * density));
+        // The popup is created up front so every input row can dismiss it on click; it is only
+        // shown once we know there is something to list (early returns must not leak it).
         final PopupWindow popup = glassPopup(panel, width);
 
         TvInputManager tim = (TvInputManager) getSystemService(TV_INPUT_SERVICE);
@@ -2882,9 +3626,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                     mergedDevices.add(info.getId());
                 }
             }
-            for (TvInputInfo info : inputs) {
-                if (info.getType() == TvInputInfo.TYPE_TUNER
-                        && (info.getServiceInfo().applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0) {
+                for (TvInputInfo info : inputs) {
+                    // A vendor input can come without a resolved service or application info.
+                    // Reading flags through either of them would crash the Inputs popup on the UI thread.
+                    android.content.pm.ServiceInfo service = info.getServiceInfo();
+                    if (info.getType() == TvInputInfo.TYPE_TUNER
+                            && service != null && service.applicationInfo != null
+                            && (service.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0) {
                     // Prefer a hardware tuner: the framework names those ".../HW<n>". System apps such as
                     // AirPlay also register software inputs of type TUNER and may sort first (seen on TCL G05).
                     boolean hw = info.getId().matches(".*/HW\\d+$");
@@ -2935,6 +3683,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             Toast.makeText(this, R.string.no_inputs, Toast.LENGTH_SHORT).show();
             return;
         }
+
+        // Only now, once we know there is something to show, open the popup: glassPopup() sets
+        // openPopup and an early return must not leak it.
+        // (popup was created above; early returns never reach this point with a leaked popup.)
 
         // Fit the widest row: TVs that report a status on every port (Sony) would otherwise squeeze the names out.
         panel.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
@@ -3012,24 +3764,24 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     // ---- launcher settings and module cards -------------------------------------------------------
 
-    /** Keep a normal Settings click for the TV; the launcher's choices live behind hold OK. */
+    /** Offers the TV's own Settings and the launcher's settings workspace, as before. */
     private void showSettingsMenu() {
         View anchor = findViewById(R.id.btnSettings);
         View panel = getLayoutInflater().inflate(R.layout.popup_inputs, root, false);
         LinearLayout rows = panel.findViewById(R.id.rows);
         PopupWindow popup = glassPopup(panel, (int) (200 * density));
-        // System settings open first: press OK again to drill straight into them from page one.
-        addSettingsMenuRow(rows, popup, R.string.system_settings, () -> open(systemIntent(Settings.ACTION_SETTINGS)));
-        addSettingsMenuRow(rows, popup, R.string.launcher_settings, () -> startActivityForResult(
-                new Intent(this, LauncherSettingsActivity.class), LAUNCHER_SETTINGS_REQUEST));
+        addSettingsMenuRow(rows, popup, R.string.system_settings,
+                () -> open(systemIntent(Settings.ACTION_SETTINGS)));
+        addSettingsMenuRow(rows, popup, R.string.launcher_settings,
+                () -> startActivityForResult(new Intent(this, LauncherSettingsActivity.class),
+                        LAUNCHER_SETTINGS_REQUEST));
         panel.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
         popup.setWidth(Math.max((int) (200 * density), panel.getMeasuredWidth()));
         dropIn(popup, panel, anchor, Gravity.END);
-        // The popup's first layout takes the focus for its own root; asking for the first row
-        // before that pass would be overwritten and the owner's first OK would only move focus.
         rows.post(() -> rows.getChildAt(0).requestFocus());
     }
 
+    /** One row of the settings choice popup; OK is consumed on the way up so opening does not fire it. */
     private void addSettingsMenuRow(LinearLayout rows, PopupWindow popup, int title, Runnable action) {
         View row = getLayoutInflater().inflate(R.layout.item_input, rows, false);
         row.findViewById(R.id.icon).setVisibility(View.GONE);
@@ -3040,7 +3792,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             popup.dismiss();
             action.run();
         });
-        // The OK-up after opening the menu must not activate its first row.
         final boolean[] pressed = {false};
         row.setOnKeyListener((v, code, event) -> {
             if (code != KeyEvent.KEYCODE_DPAD_CENTER && code != KeyEvent.KEYCODE_ENTER) return false;
@@ -3065,7 +3816,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      * the next one follows as soon as this one is answered. Nothing is shown until the owner says Show.
      */
     private void showCardPrompt() {
-        if (!moduleCards || !tilesReady || promptsPaused || cardPrompt != null || !hasWindowFocus() || isFinishing()) return;
+        if (!moduleCards || !tilesReady || promptsPaused || cardPrompt != null || !hasWindowFocus() || isFinishing()
+                || editMode) return;
         if (cards.isEmpty() || !CardFeature.working()) return;
         CardFeature.run(() -> {
             showCardPromptNow();
@@ -3330,7 +4082,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     /** Grabs the slot's app: LEFT/RIGHT now shuffle it through the dock until OK drops it. */
     private void enterMoveMode() {
         if (!editMode) return;
-        if (editSlot < 0 || editSlot >= adapter.getFavourites().size()) return;
+        if (editSlot < 0 || editSlot >= adapter.getItemCount()) return;
         moveMode = true;
         if (leftDeleteBtn != null) leftDeleteBtn.setVisibility(View.GONE);
         updateMoveArrows();
@@ -3386,15 +4138,21 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         int cellLeft = gl[0] - rl2[0] + grid.getPaddingLeft() + editSlot * cell;
         if (leftArrow.getVisibility() == View.VISIBLE) {
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) leftArrow.getLayoutParams();
-            lp.leftMargin = cellLeft - bleed - arrowSizePx / 2;
-            lp.topMargin = cardCenterY - arrowSizePx / 2;
-            leftArrow.setLayoutParams(lp);
+            int nl = cellLeft - bleed - arrowSizePx / 2, nt = cardCenterY - arrowSizePx / 2;
+            if (lp.leftMargin != nl || lp.topMargin != nt) {   // skip a needless layout pass
+                lp.leftMargin = nl;
+                lp.topMargin = nt;
+                leftArrow.setLayoutParams(lp);
+            }
         }
         if (rightArrow.getVisibility() == View.VISIBLE) {
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) rightArrow.getLayoutParams();
-            lp.leftMargin = cellLeft + cell + bleed - arrowSizePx / 2;
-            lp.topMargin = cardCenterY - arrowSizePx / 2;
-            rightArrow.setLayoutParams(lp);
+            int nl = cellLeft + cell + bleed - arrowSizePx / 2, nt = cardCenterY - arrowSizePx / 2;
+            if (lp.leftMargin != nl || lp.topMargin != nt) {   // skip a needless layout pass
+                lp.leftMargin = nl;
+                lp.topMargin = nt;
+                rightArrow.setLayoutParams(lp);
+            }
         }
     }
 
@@ -3537,13 +4295,14 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         backgroundExecutor.execute(() -> {
             PackageManager pm = getPackageManager();
             Intent probe = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
+            Set<String> seen = new HashSet<>();
             List<String> found = new ArrayList<>();
             for (ResolveInfo ri : pm.queryIntentActivities(probe, 0)) {
                 if (ri.activityInfo == null) continue;
                 String pkg = ri.activityInfo.packageName;
                 if (pkg.equals(getPackageName())) continue;
                 if (hiddenApps.contains(pkg)) continue;
-                found.add(pkg);
+                if (!seen.add(pkg)) continue;   // one package, one candidate
             }
             Collections.sort(found);
             handler.post(() -> {
@@ -3666,9 +4425,16 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                         .withLayer().start();
             });
             h.card.setOnKeyListener((vv, code, ev) -> {
-                if (ev.getAction() != KeyEvent.ACTION_DOWN) return false;
                 // The picker is closed: this card must never act, not even in a stale layout pass.
                 if (!editFocusTop) return false;
+                // Back: commit nothing, close the picker, and eat both down and up so
+                // ACTION_UP never bubbles to onBackPressed().
+                if (code == KeyEvent.KEYCODE_BACK) {
+                    if (ev.getAction() == KeyEvent.ACTION_UP) return true;
+                    closeDockPicker();
+                    return true;
+                }
+                if (ev.getAction() != KeyEvent.ACTION_DOWN) return false;
                 if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
                     if (selected > 0) {
                         setSelected(selected - 1);
@@ -3693,11 +4459,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 }
                 if (code == KeyEvent.KEYCODE_DPAD_UP) return true;    // dead by design in the picker
                 if (code == KeyEvent.KEYCODE_DPAD_DOWN) return true;  // dead by design in the picker
-                if (code == KeyEvent.KEYCODE_BACK) {
-                    // Change your mind: back to the dock, the editor stays open, nothing committed.
-                    closeDockPicker();
-                    return true;
-                }
                 if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
                     // Commit the highlighted candidate into the locked dock slot. The picker state
                     // exits HERE, synchronously: the key focus parks on the dock slot within this

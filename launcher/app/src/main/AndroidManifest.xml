@@ -9,6 +9,8 @@
 
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- Web remote: receive the mDNS queries for puregrid-xxxx.local (the stable TV address). -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <!-- Needed since Android 10 to read the Wi-Fi network name for the network pill. Never requested at
          runtime: build-and-install grants it with pm grant, so lint's Android 12 "ask for COARSE with
@@ -26,6 +28,10 @@
     <uses-permission android:name="android.permission.GET_ACCOUNTS" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Web remote: Android 14 foreground service of type connectedDevice and its notification. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Android 11+ package visibility: lets the launcher list the TV apps it shows as tiles, and the
          apps that declare a module card (docs/specs/card.md). -->
@@ -99,11 +105,13 @@
             android:taskAffinity=""
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.NoDisplay" />
-        <!-- Home button for remotes that send KEYCODE_ALL_APPS (Xiaomi). Opt-in: HOME_KEY_SERVICE=1
-             build-and-install.sh; see HomeKeyService. -->
+        <!-- Unified accessibility service for PureGrid remote control: replaces the former
+             HomeKeyService and InputKeyService with a single service that requests
+             flagRequestFilterKeyEvents once. Handles alternative Home, Input (KEYCODE_TV),
+             Settings, Inputs and VPN buttons via configurable scancode/keycode arrays. -->
         <service
-            android:name=".HomeKeyService"
-            android:label="@string/home_key_name"
+            android:name=".PureGridAccessibilityService"
+            android:label="@string/app_name"
             android:exported="true"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
@@ -111,11 +119,9 @@
             </intent-filter>
             <meta-data
                 android:name="android.accessibilityservice"
-                android:resource="@xml/home_key_service" />
+                android:resource="@xml/puregrid_accessibility_service" />
         </service>
 
-        <!-- Screensaver: pick it in Settings, or `settings put secure screensaver_components
-             tv.puregrid.launcher/.ClockDream` over adb. -->
         <service
             android:name=".ClockDream"
             android:label="@string/dream_name"
@@ -127,22 +133,30 @@
             </intent-filter>
         </service>
 
-        <!-- The remote's Input button (KEYCODE_TV) opens the input switcher; see InputKeyService.
-             exported matches HomeKeyService: the documented pattern for accessibility services with
-             an intent-filter, and the system UID binds either way. -->
+        <activity android:name=".ModuleCardsActivity" android:exported="false" />
+
+        <!-- Web remote (docs/remote.md): the phone remote server and its TV-side screens. -->
         <service
-            android:name=".InputKeyService"
+            android:name=".remote.RemoteControlService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+        <activity
+            android:name=".remote.RemoteSettingsActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:screenOrientation="landscape" />
+        <!-- Opt-in keyboard for typing from the phone into other apps' fields. -->
+        <service
+            android:name=".remote.RemoteImeService"
             android:exported="true"
-            android:label="@string/app_name"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            android:label="@string/remote_ime_label"
+            android:permission="android.permission.BIND_INPUT_METHOD">
             <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
+                <action android:name="android.view.InputMethod" />
             </intent-filter>
             <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/input_key_service" />
+                android:name="android.view.im"
+                android:resource="@xml/remote_ime" />
         </service>
-
-        <activity android:name=".ModuleCardsActivity" android:exported="false" />
     </application>
 </manifest>

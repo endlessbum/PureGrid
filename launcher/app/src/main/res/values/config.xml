@@ -123,6 +123,14 @@
          "sky_intensity": 60 in a theme's config.json. -->
     <integer name="sky_intensity">0</integer>
 
+    <!-- Falling snow over the home screen: six-armed crystals drift both behind the interface
+         (the clock, the dock, the tiles) and in front of it, and settle one by one on the top edge
+         of every tile and top-bar pill, following their rounded edges even while a tile is
+         zoomed. When the cap reaches its limit or a tile is focused, it falls off with gravity.
+         Off by default; the switch is also in Launcher settings → Motion, and a theme can turn it
+         on with "snow": true in config.json. -->
+    <bool name="snow">false</bool>
+
     <!-- Content search (the poster strips under the app search): how many suggestion rows each
          installed search-provider app (YouTube, Kinopoisk, …) is asked for per query, and how long
          one app may take to answer before its strip is skipped for that query. Slow TVs can raise

@@ -35,6 +35,10 @@ public class AccountAvatarView extends View {
     private Bitmap cutoutSource;
     private int cutoutBox;
     private String letter = "G";
+    /** The button's inner box: rebuilt only on a size change, not every frame of onDraw. */
+    private Rect inner;
+    /** The circle clip for the avatar: rebuilt only on a size change, not every frame of onDraw. */
+    private Path circle;
 
     public AccountAvatarView(Context context, AttributeSet attrs) {
         super(context, attrs);
@@ -67,6 +71,18 @@ public class AccountAvatarView extends View {
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
         buildCutout();
+        rebuildShapes(w, h);
+    }
+
+    /** Rebuilds the inner box and the circle clip whenever the button's size changes: the view
+     *  size and its paddings do not change frame to frame, so allocating these in onDraw is pure
+     *  churn. */
+    private void rebuildShapes(int w, int h) {
+        inner = new Rect(getPaddingLeft(), getPaddingTop(), w - getPaddingRight(),
+                h - getPaddingBottom());
+        circle = new Path();
+        circle.addCircle(w / 2f, h / 2f, Math.min(inner.width(), inner.height()) / 2f,
+                Path.Direction.CW);
     }
 
     /** Centre-crops the photo to a square the size of the button's inner box; onDraw clips that round.
@@ -98,12 +114,9 @@ public class AccountAvatarView extends View {
         int color = tint != null ? tint.getColorForState(getDrawableState(), Color.WHITE) : Color.WHITE;
         letterPaint.setColor(color);
         float cx = getWidth() / 2f, cy = getHeight() / 2f;
-        Rect inner = new Rect(getPaddingLeft(), getPaddingTop(), getWidth() - getPaddingRight(),
-                getHeight() - getPaddingBottom());
         if (cutout != null) {
             // The avatar shows as a Google avatar does: clipped to a circle inside the button.
-            Path circle = new Path();
-            circle.addCircle(cx, cy, Math.min(inner.width(), inner.height()) / 2f, Path.Direction.CW);
+            if (inner == null || circle == null) rebuildShapes(getWidth(), getHeight());
             canvas.save();
             canvas.clipPath(circle);
             canvas.drawBitmap(cutout, cx - cutout.getWidth() / 2f, cy - cutout.getHeight() / 2f, null);

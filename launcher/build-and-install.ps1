@@ -4,8 +4,9 @@
 #
 # Usage: launcher\build-and-install.ps1 -TvHost 192.168.1.50 [-StockLauncher <package>|none]
 #        The stock launcher is detected from the TV when -StockLauncher is not given.
-#        [-InputKeyService]   remote's Input button opens the input switcher (Google TV); re-pass on every install
-#        [-HomeKeyService]    remotes whose Home button sends KEYCODE_ALL_APPS (Xiaomi sticks)
+#        [-InputKeyService]   enables the unified accessibility service: the remote's Input button
+#                             opens the input switcher (Google TV), Home/Settings/VPN keys are handled
+#                             too; re-pass on every install (either switch enables the same service)
 param(
     [string]$TvHost = $env:TV_HOST,
     [string]$StockLauncher = '',
@@ -133,11 +134,12 @@ if ($homeNow -ne 'tv.puregrid.launcher' -and -not $homeNow.StartsWith('tv.puregr
     throw "Home resolves to '$homeNow', not to the new launcher; $StockLauncher was re-enabled. On Google TV this usually means com.google.android.tungsten.setupwraith also claims Home: add it to your debloat list (see README, Troubleshooting), apply it, then run this script again."
 }
 Write-Host "Home now resolves to $homeNow"
-# Optional accessibility services, appended to enabled_accessibility_services without dropping others.
-function Enable-Service([string]$Name) {
-    $svc = "tv.puregrid.launcher/.$Name"
-    & $py -I ..\tools\tv.py ('s=$(settings get secure enabled_accessibility_services); case "$s" in *' + $Name + '*) ;; null|"") settings put secure enabled_accessibility_services ' + $svc + ' ;; *) settings put secure enabled_accessibility_services "$s:' + $svc + '" ;; esac; settings put secure accessibility_enabled 1; echo ' + $Name + ' enabled')
+# The unified accessibility service (replaces HomeKeyService + InputKeyService): appended to
+# enabled_accessibility_services without dropping others, and the two retired components are
+# scrubbed from the list so the TV does not try to bind services that no longer exist.
+function Enable-PureGridAccessibility {
+    $svc = 'tv.puregrid.launcher/.PureGridAccessibilityService'
+    & $py -I ..\tools\tv.py ('s=$(settings get secure enabled_accessibility_services); s=$(printf %s "$s" | tr ":" "\n" | grep -v -e "\.HomeKeyService" -e "\.InputKeyService" | paste -sd: -); case "$s" in null) s= ;; esac; case ":$s:" in *":' + $svc + ':") ;; ::) settings put secure enabled_accessibility_services ' + $svc + ' ;; *) settings put secure enabled_accessibility_services "$s:' + $svc + '" ;; esac; settings put secure accessibility_enabled 1; echo PureGridAccessibilityService enabled')
 }
-if ($InputKeyService) { Enable-Service 'InputKeyService' }
-if ($HomeKeyService) { Enable-Service 'HomeKeyService' }
+if ($InputKeyService -or $HomeKeyService) { Enable-PureGridAccessibility }
 Write-Host 'Installed. Press Home on the remote to see it.'

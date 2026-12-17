@@ -54,6 +54,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -213,6 +214,8 @@ public class SearchActivity extends Activity {
             public void onTextChanged(CharSequence s, int st, int b, int c) {
                 filter(s.toString());
                 scheduleContentSearch(s.toString());
+                // The phone's text box follows the field when the search is typed on the TV too.
+                tv.puregrid.launcher.remote.RemoteTextChannel.update(remoteTextState(), remoteTextTarget);
             }
             public void afterTextChanged(Editable s) {}
         });
@@ -244,9 +247,65 @@ public class SearchActivity extends Activity {
         super.onBackPressed();
     }
 
+    /** One id per focus of the search field: a draft never leaks into a different session. */
+    private String remoteTextSession = tv.puregrid.launcher.remote.RemoteTextState.newSessionId();
+
+    /** The search field as the phone's text channel sees it (docs/phone-remote.md, «Протокол»). */
+    private final tv.puregrid.launcher.remote.RemoteTextChannel.Target remoteTextTarget =
+            new tv.puregrid.launcher.remote.RemoteTextChannel.Target() {
+                @Override
+                public void compose(String value) {
+                    EditText input = findViewById(R.id.searchInput);
+                    if (input != null && !input.getText().toString().equals(value)) input.setText(value);
+                }
+
+                @Override
+                public void commit(String value) {
+                    EditText input = findViewById(R.id.searchInput);
+                    if (input == null) return;
+                    if (!input.getText().toString().equals(value)) input.setText(value);
+                    // Enter in search means the results: move the focus there so OK launches one.
+                    input.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN));
+                    input.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_DOWN));
+                }
+
+                @Override
+                public void delete(int count) {
+                    EditText input = findViewById(R.id.searchInput);
+                    if (input == null) return;
+                    CharSequence text = input.getText();
+                    int from = Math.max(0, text.length() - count);
+                    input.setText(text.subSequence(0, from));
+                }
+
+                @Override
+                public void cancel() {
+                    // The phone only finished composing; the search field keeps what was typed.
+                }
+            };
+
+    private tv.puregrid.launcher.remote.RemoteTextState remoteTextState() {
+        EditText input = findViewById(R.id.searchInput);
+        String value = input == null ? "" : input.getText().toString();
+        return new tv.puregrid.launcher.remote.RemoteTextState(getString(R.string.search),
+                false, false, false, tv.puregrid.launcher.remote.RemoteTextState.ACTION_SEARCH,
+                0, value, remoteTextSession);
+    }
+
+    @Override
+    protected void onPause() {
+        tv.puregrid.launcher.remote.RemoteTextChannel.end(remoteTextTarget);
+        tv.puregrid.launcher.remote.RemoteCommandController.get().detach(this);
+        super.onPause();
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        tv.puregrid.launcher.remote.RemoteCommandController.get().attach(this);
+        // A new visit is a new field session: no draft from last time is carried into it.
+        remoteTextSession = tv.puregrid.launcher.remote.RemoteTextState.newSessionId();
+        tv.puregrid.launcher.remote.RemoteTextChannel.start(remoteTextState(), remoteTextTarget);
         // The list is built once, but apps can be uninstalled or disabled while the search sat in
         // the background — a row would then offer a launch that cannot succeed. Re-query and
         // rebuild only when the visible launcher set actually changed; the query is binder work,
@@ -396,6 +455,7 @@ public class SearchActivity extends Activity {
             }
             log(discovered.toString());
             runOnUiThread(() -> {
+                if (isDestroyed()) return;
                 providers = fresh;
                 sourceIcons.clear();
                 sourceIcons.putAll(icons);
@@ -469,9 +529,8 @@ public class SearchActivity extends Activity {
                 // not a pool thread that stays eaten forever.
                 FutureTask<List<ContentSearch.Result>> task = new FutureTask<>(
                         () -> ContentSearch.query(SearchActivity.this, p, what, providerLimit));
-                Thread thread = new Thread(task, "content-search");
+                providerPool.execute(task);
                 long started = System.currentTimeMillis();
-                thread.start();
                 List<ContentSearch.Result> res;
                 try {
                     res = task.get(providerTimeoutMs, TimeUnit.MILLISECONDS);
@@ -624,7 +683,11 @@ public class SearchActivity extends Activity {
                 conn = (HttpURLConnection) new URL(src).openConnection();
                 conn.setConnectTimeout(8000);
                 conn.setReadTimeout(8000);
-                if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) return null;
+                if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                    log("poster failed: " + src + " -> " + conn.getResponseCode()
+                            + errorBody(conn));
+                    return null;
+                }
                 in = conn.getInputStream();
             } else if (src.startsWith("content:") || src.startsWith("android.resource:")
                     || src.startsWith("file:")) {
@@ -794,6 +857,21 @@ public class SearchActivity extends Activity {
                 }
                 return false;
             });
+        }
+    }
+
+    /** The server's error body, when there is one: a 4xx/5xx answer often carries a one-line
+     *  reason worth logging instead of a bare code. Mirrors {@code Weather.errorBody}. */
+    private static String errorBody(HttpURLConnection c) {
+        try {
+            InputStream es = c.getErrorStream();
+            if (es == null) return "";
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            for (int n; (n = es.read(buf)) > 0; ) out.write(buf, 0, n);
+            return " (" + new String(out.toByteArray(), StandardCharsets.UTF_8) + ")";
+        } catch (Exception ignored) {
+            return "";
         }
     }
 }

@@ -1,0 +1,181 @@
+/* PureGrid remote: dark glass, one thumb, no libraries and no external files. */
+:root {
+  color-scheme: dark;
+  --ink: #f5f8ff;
+  --muted: #94a3b8;
+  --glass: rgba(255, 255, 255, 0.075);
+  --edge: rgba(255, 255, 255, 0.15);
+  --focus: #ffffff;
+  --focus-ink: #101419;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  min-height: 100%;
+  background: #05070a;
+  color: var(--ink);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+body {
+  background-image: radial-gradient(70% 45% at 50% -10%, rgba(110, 139, 184, 0.34), transparent 75%);
+  overscroll-behavior: none;
+}
+#app {
+  width: 100%;
+  max-width: 480px;
+  min-height: 100vh;
+  min-height: 100dvh;
+  margin: 0 auto;
+  padding: calc(12px + env(safe-area-inset-top)) 16px calc(12px + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+header { display: grid; grid-template-columns: minmax(0,1fr) auto auto; align-items: center; gap: 4px 8px; }
+.brand { font-size: 12px; letter-spacing: 0.22em; font-weight: 700; color: #dce7fa; }
+.brand span { color: var(--muted); font-weight: 400; }
+.tv { grid-column: 1; font-size: 13px; color: var(--muted); min-height: 17px;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brand, .status, .haptic-toggle { min-width: 0; }
+.status {
+  grid-column: 2; grid-row: 1 / span 2;
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 7px 12px; border-radius: 999px;
+  background: var(--glass); border: 1px solid var(--edge);
+  font-size: 12px; white-space: nowrap;
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #f59e0b; box-shadow: 0 0 10px currentColor; }
+.dot.online { background: #4ade80; }
+.dot.offline { background: #f87171; }
+/* Always visible: the footer is hidden in landscape, the header is not. */
+.haptic-toggle {
+  grid-column: 3; grid-row: 1 / span 2;
+  font-size: 11px; white-space: nowrap; color: var(--muted);
+  background: var(--glass); border: 1px solid var(--edge);
+  border-radius: 999px; padding: 7px 10px; touch-action: manipulation;
+  transition: background-color 120ms ease, border-color 120ms ease, transform 120ms ease;
+}
+.haptic-toggle[aria-pressed="true"] { color: var(--ink); border-color: rgba(255,255,255,.34); }
+main { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 16px; }
+.hidden { display: none !important; }
+.panel { text-align: center; }
+h1 { margin: 0 0 8px; font-size: 21px; font-weight: 550; }
+p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
+.note { margin-top: 10px; font-size: 12px; }
+.pad {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 1fr);
+  gap: 8px;
+  width: min(80vw, 330px);
+  aspect-ratio: 1;
+  margin: 0 auto;
+  max-height: 46vh;
+}
+.key, .pill, #textInput, #forget, .haptic-toggle {
+  font: inherit; color: var(--ink);
+  background: var(--glass);
+  border: 1px solid var(--edge);
+  border-radius: 18px;
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  touch-action: none;
+  /* A short, tactile press that works with or without the Vibration API. */
+  transition: background-color 120ms ease, border-color 120ms ease,
+              transform 120ms ease, box-shadow 120ms ease;
+}
+.haptic-toggle { border-radius: 999px; }   /* keep the pill after the shared button rule */
+.key { font-size: 22px; display: grid; place-items: center; }
+.key.up { grid-area: 1 / 2; }
+.key.left { grid-area: 2 / 1; }
+.key.ok { grid-area: 2 / 2; font-size: 17px; letter-spacing: 0.08em; font-weight: 650; }
+.key.right { grid-area: 2 / 3; }
+.key.down { grid-area: 3 / 2; }
+.key:active, .pill:active, #forget:active, .key.pressed, .pill.pressed,
+.haptic-toggle:active {
+  background: var(--focus); color: var(--focus-ink); border-color: var(--focus);
+  transform: scale(.97);
+  box-shadow: 0 0 0 3px rgba(255,255,255,.10);
+}
+/* Keyboard users get the same visual acknowledgement as a finger. */
+.key:focus-visible, .pill:focus-visible, #forget:focus-visible,
+.haptic-toggle:focus-visible {
+  outline: none;
+  background: rgba(255,255,255,.18);
+  border-color: var(--focus);
+  box-shadow: 0 0 0 3px rgba(255,255,255,.16);
+}
+@media (prefers-reduced-motion: reduce) {
+  .key, .pill, #textInput, #forget, .haptic-toggle { transition: background-color 90ms linear, border-color 90ms linear; }
+  .key:active, .pill:active, #forget:active, .key.pressed, .pill.pressed,
+  .haptic-toggle:active { transform: none; box-shadow: none; }
+}
+.row { display: flex; gap: 8px; justify-content: center; }
+.pill { flex: 1; padding: 13px 6px; font-size: 14px; touch-action: manipulation; }
+.volume .pill { font-size: 12px; padding: 11px 4px; }
+#textForm { display: flex; flex-direction: column; gap: 12px; }
+#textArea {
+  width: 100%; min-height: 92px; padding: 16px; font: inherit; font-size: 17px;
+  border-radius: 16px; background: var(--glass); border: 1px solid var(--edge);
+  color: var(--ink); text-align: left; resize: none; touch-action: auto;
+  -webkit-user-select: text; user-select: text;
+}
+#textArea:focus { border-color: rgba(255,255,255,.55); outline: none; }
+#textInput {
+  width: 100%; padding: 16px; font-size: 17px; border-radius: 16px;
+  text-align: left; touch-action: auto; -webkit-user-select: text; user-select: text;
+}
+#textInput:focus { border-color: rgba(255,255,255,.55); outline: none; }
+.primary { background: rgba(255,255,255,.9); color: var(--focus-ink); border-color: #fff; }
+.notice {
+  padding: 10px 14px; border-radius: 14px; background: rgba(248, 113, 113, 0.14);
+  border: 1px solid rgba(248, 113, 113, 0.4); color: #ffd9d9; font-size: 13px; text-align: center;
+}
+footer {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  color: var(--muted); font-size: 11px; padding-top: 6px;
+}
+#forget { padding: 7px 10px; border-radius: 10px; font-size: 11px; white-space: nowrap; }
+/* Test-build diagnostics overlay; app.js creates it only when debugging is on (?debug=1 or
+   window.PureGridRemoteConfig.debug). Event names only, never secrets. */
+#diagLog {
+  position: fixed;
+  left: 8px;
+  top: 8px;
+  max-width: 72vw;
+  max-height: 40vh;
+  overflow: hidden;
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #9fe8b8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  line-height: 1.5;
+  text-align: left;
+  white-space: pre;
+  pointer-events: none;
+  z-index: 9;
+}
+/* Narrow phones (320/360 px): the header still fits without horizontal scrolling. */
+@media (max-width: 360px) {
+  #app { padding-left: 12px; padding-right: 12px; }
+  .brand { font-size: 10px; letter-spacing: .12em; }
+  .status { font-size: 11px; padding: 6px 8px; }
+  .haptic-toggle { font-size: 10px; padding: 6px 7px; }
+}
+@media (max-height: 560px) and (orientation: landscape) {
+  #app { gap: 8px; }
+  main { justify-content: space-evenly; gap: 8px; }
+  .pad { width: min(29vh, 210px); max-height: 29vh; }
+  #remotePanel { display: flex; align-items: center; justify-content: center; gap: 16px; }
+  .row { flex-direction: column; width: 140px; }
+  .volume { display: none; }
+  footer { display: none; }
+  .haptic-toggle { display: inline-flex; align-items: center; }  /* never hidden with the footer */
+}

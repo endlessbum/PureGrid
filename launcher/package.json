@@ -1,0 +1,13 @@
+{
+  "private": true,
+  "description": "DOM-level tests for the PureGrid phone remote page (development only, never in the APK)",
+  "scripts": {
+    "test:remote": "node tests/remote/remote-haptics.test.js"
+  },
+  "devDependencies": {
+    "jsdom": "31.3.0"
+  },
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
+  }
+}

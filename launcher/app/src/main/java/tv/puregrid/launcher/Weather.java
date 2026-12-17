@@ -36,6 +36,14 @@ final class Weather {
     private static final String USER_AGENT =
             "PureGrid-TV/2.4 (Android TV home launcher; https://github.com/endlessbum/PureGrid)";
 
+    /** IP coordinates answer where the TV was once, not where it will be forever. */
+    private static final long COORDS_TTL_MS = 30L * 24 * 60 * 60 * 1000;
+    /** A last-known fix older than a day is not a trustworthy place for the weather. */
+    private static final long LOCATION_MAX_AGE_MS = 24L * 60 * 60 * 1000;
+
+    /** Cached location for this fetch cycle so every provider doesn't re-do the GPS/IP lookup. */
+    private static double[] located;
+
     /** One reading: the temperature in degrees Celsius and the condition's string resource (0 = none). */
     static final class Reading {
         final int temperature;
@@ -45,6 +53,14 @@ final class Weather {
             this.temperature = temperature;
             this.conditionRes = conditionRes;
         }
+    }
+
+    /** True when the condition means snow or sleet is falling: the snowfall gets denser. */
+    static boolean isSnowCondition(int conditionRes) {
+        return conditionRes == R.string.condition_snow
+                || conditionRes == R.string.condition_light_snow
+                || conditionRes == R.string.condition_wet_snow
+                || conditionRes == R.string.condition_snow_showers;
     }
 
     /** Debug-only log line: silent in the release installs, where the debuggable flag reads false. */
@@ -223,18 +239,25 @@ final class Weather {
      * where we are (ipapi.co, no key) is the fallback.
      */
     private static double[] locate(Context ctx) {
+        if (located != null) return located;
         try {
             LocationManager lm = (LocationManager) ctx.getSystemService(Context.LOCATION_SERVICE);
             if (lm != null) {
+                long now = System.currentTimeMillis();
                 Location best = null;
                 for (String provider : lm.getProviders(true)) {
                     try {
                         Location l = lm.getLastKnownLocation(provider);
-                        if (l != null && (best == null || l.getTime() > best.getTime())) best = l;
+                        long at = l == null ? 0L : l.getTime();
+                        if (at <= 0L || at > now + 5 * 60_000L || now - at > LOCATION_MAX_AGE_MS) continue;
+                        if (best == null || at > best.getTime()) best = l;
                     } catch (SecurityException ignored) {
                     }
                 }
-                if (best != null) return new double[]{best.getLatitude(), best.getLongitude()};
+                if (best != null) {
+                    located = new double[]{best.getLatitude(), best.getLongitude()};
+                    return located;
+                }
             }
         } catch (Exception ignored) {
         }
@@ -245,13 +268,18 @@ final class Weather {
             // ipwho.is first: free, HTTPS, no key, and reachable where ipapi.co is not.
             String resp = http(ctx, "https://ipwho.is/", null, null, null);
             if (resp != null) {
-                JSONObject o = new JSONObject(resp);
-                if (o.optBoolean("success", false)) {
-                    double[] out = new double[]{o.getDouble("latitude"), o.getDouble("longitude")};
-                    rememberCoords(ctx, out);
-                    return out;
+                try {
+                    JSONObject o = new JSONObject(resp);
+                    if (o.optBoolean("success", false)) {
+                        double[] out = new double[]{o.getDouble("latitude"), o.getDouble("longitude")};
+                        rememberCoords(ctx, out);
+                        return out;
+                    }
+                    dbg(ctx, "weather: ipwho.is answered success=" + o.optBoolean("success"));
+                } catch (Exception e) {
+                    // Malformed JSON or missing coordinates: fall through to ipapi.co.
+                    dbg(ctx, "weather: ipwho.is answer unusable " + e);
                 }
-                dbg(ctx, "weather: ipwho.is answered success=" + o.optBoolean("success"));
             }
             // ipapi.co stays as the fallback for the day ipwho.is goes away.
             resp = http(ctx, "https://ipapi.co/json/", null, null, null);
@@ -266,16 +294,17 @@ final class Weather {
     }
 
     /** Where the IP lookup landed, so a TV without a location fix does not phone ipapi.co on
-     *  every refresh. The answer is kept for good: a TV does not move, and a re-ask on a timer
-     *  would turn one failed lookup into permanent weather loss — with no GPS fix to fall
-     *  back to, the slide would never come back until the lookup happened to succeed again. */
+     *  every refresh. The answer is reused for a month: a TV rarely moves, but a new network or
+     *  a moved device must not leave the weather pinned to the old city forever. */
     private static final String COORDS_PREF = "weather_ip_coords";
 
     private static double[] cachedCoords(Context ctx) {
         try {
             android.content.SharedPreferences p =
                     ctx.getSharedPreferences(COORDS_PREF, Context.MODE_PRIVATE);
-            if (p.getLong("at", 0) == 0) return null;
+            long at = p.getLong("at", 0);
+            long now = System.currentTimeMillis();
+            if (at <= 0L || at > now + 5 * 60_000L || now - at > COORDS_TTL_MS) return null;
             double lat = Double.longBitsToDouble(p.getLong("lat", 0));
             double lon = Double.longBitsToDouble(p.getLong("lon", 0));
             if (lat == 0 && lon == 0) return null;
@@ -315,7 +344,7 @@ final class Weather {
             }
             int code = c.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) {
-                dbg(ctx, "http: " + url + " -> " + code);
+                dbg(ctx, "http: " + url + " -> " + code + errorBody(c));
                 return null;
             }
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -332,6 +361,21 @@ final class Weather {
             return null;
         } finally {
             if (c != null) c.disconnect();
+        }
+    }
+
+    /** The server's error body, when there is one: a 4xx/5xx answer often carries a one-line
+     *  reason (bad key, bad coords, rate limit) that is worth logging instead of a bare code. */
+    private static String errorBody(HttpURLConnection c) {
+        try {
+            InputStream es = c.getErrorStream();
+            if (es == null) return "";
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            for (int n; (n = es.read(buf)) > 0; ) out.write(buf, 0, n);
+            return " (" + new String(out.toByteArray(), StandardCharsets.UTF_8) + ")";
+        } catch (Exception ignored) {
+            return "";
         }
     }
 

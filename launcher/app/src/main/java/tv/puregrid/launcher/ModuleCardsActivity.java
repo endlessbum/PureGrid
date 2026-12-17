@@ -43,6 +43,18 @@ public class ModuleCardsActivity extends android.app.Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        tv.puregrid.launcher.remote.RemoteCommandController.get().attach(this);
+    }
+
+    @Override
+    protected void onPause() {
+        tv.puregrid.launcher.remote.RemoteCommandController.get().detach(this);
+        super.onPause();
+    }
+
+    @Override
     protected void onDestroy() {
         super.onDestroy();
         bg.shutdown();

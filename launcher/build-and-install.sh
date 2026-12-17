@@ -180,14 +180,16 @@ esac
 
 # Optional accessibility services. Off unless asked for, and Android switches them off again on
 # every reinstall, so pass the flag each time you run this script.
-#   INPUT_KEY_SERVICE=1   the remote's Input button (KEYCODE_TV) opens the input switcher from any
-#                         app; Google TV needs this once the stock launcher is gone (InputKeyService)
-#   HOME_KEY_SERVICE=1    remotes whose Home button sends KEYCODE_ALL_APPS instead of HOME, e.g. Xiaomi
-#                         sticks: the key is routed to the launcher (HomeKeyService)
-enable_service() {   # appends to enabled_accessibility_services without dropping other services
+#   INPUT_KEY_SERVICE=1 / HOME_KEY_SERVICE=1   turns on the unified accessibility service
+#                         (PureGridAccessibilityService, replacing HomeKeyService/InputKeyService):
+#                         the Input button (KEYCODE_TV) opens the input switcher from any app —
+#                         Google TV needs this once the stock launcher is gone — remotes whose Home
+#                         button sends KEYCODE_ALL_APPS (e.g. Xiaomi sticks) route Home to the
+#                         launcher, and the phone remote gets its system-wide Home/Back actions.
+enable_service() {   # appends to enabled_accessibility_services without dropping other services,
+                     # and scrubs the two retired components so the TV does not bind dead services
   svc=tv.puregrid.launcher/.$1
-  "$PY" -I ../tools/tv.py "s=\$(settings get secure enabled_accessibility_services); case \"\$s\" in *$1*) ;; null|'') settings put secure enabled_accessibility_services $svc ;; *) settings put secure enabled_accessibility_services \"\$s:$svc\" ;; esac; settings put secure accessibility_enabled 1; echo $1 enabled"
+  "$PY" -I ../tools/tv.py "s=\$(settings get secure enabled_accessibility_services); s=\$(printf %s \"\$s\" | tr ':' '\n' | grep -v -e '\.HomeKeyService' -e '\.InputKeyService' | paste -sd: -); case \"\$s\" in null) s= ;; esac; case \":\$s:\" in *\":$svc:\") ;; ::) settings put secure enabled_accessibility_services $svc ;; *) settings put secure enabled_accessibility_services \"\$s:$svc\" ;; esac; settings put secure accessibility_enabled 1; echo $1 enabled"
 }
-if [ "${INPUT_KEY_SERVICE:-0}" = 1 ]; then enable_service InputKeyService; fi
-if [ "${HOME_KEY_SERVICE:-0}" = 1 ]; then enable_service HomeKeyService; fi
+if [ "${INPUT_KEY_SERVICE:-0}" = 1 ] || [ "${HOME_KEY_SERVICE:-0}" = 1 ]; then enable_service PureGridAccessibilityService; fi
 echo "Installed. Press Home on the remote to see it."

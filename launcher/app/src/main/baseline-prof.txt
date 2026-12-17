@@ -1,0 +1,28 @@
+# ART baseline profile for the PureGrid launcher (app/src/main/baseline-prof.txt).
+#
+# The launcher is the first thing the TV shows after a reboot, on a CPU that is usually a weak
+# one, so the classes on the cold-start path are worth having ahead-of-time compiled instead of
+# being interpreted and then JIT-compiled while the user is looking at a black screen.
+#
+# The rules below cover the path from the process start to the first grid: the activity's
+# lifecycle, the tile rebuild and the few helpers it calls. Everything else (the snow, the
+# weather, the remote) is off the critical path and stays out.
+#
+# AGP merges this file with the profiles of the libraries and puts the result into the APK
+# (assets/dexopt/baseline.prof), where the system applies it when the app is installed.
+
+HSPLtv/puregrid/launcher/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLtv/puregrid/launcher/MainActivity;->onStart()V
+HSPLtv/puregrid/launcher/MainActivity;->onResume()V
+HSPLtv/puregrid/launcher/MainActivity;->onPause()V
+HSPLtv/puregrid/launcher/MainActivity;->onStop()V
+HSPLtv/puregrid/launcher/MainActivity;->onNewIntent(Landroid/content/Intent;)V
+HSPLtv/puregrid/launcher/MainActivity;->reloadApps(Z)V
+HSPLtv/puregrid/launcher/MainActivity;->reloadTiles(Ljava/lang/Runnable;)V
+HSPLtv/puregrid/launcher/AppAdapter;->reloadAsync(Ljava/util/List;Ljava/lang/Runnable;)V
+HSPLtv/puregrid/launcher/AppAdapter;->onCreateViewHolder(Landroid/view/ViewGroup;I)Landroidx/recyclerview/widget/RecyclerView$ViewHolder;
+HSPLtv/puregrid/launcher/AppAdapter;->onBindViewHolder(Landroidx/recyclerview/widget/RecyclerView$ViewHolder;I)V
+HSPLtv/puregrid/launcher/Config;->load(Landroid/content/Context;)Ltv/puregrid/launcher/Config;
+HSPLtv/puregrid/launcher/Cards;->discover(Landroid/content/Context;Ljava/util/Set;Ljava/util/Map;)Ljava/util/List;
+HSPLtv/puregrid/launcher/Cards;->shown(Ljava/util/List;)Ljava/util/List;
+HSPLtv/puregrid/launcher/Cards;->cleanLabel(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
