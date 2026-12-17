@@ -10,8 +10,8 @@ android {
         applicationId 'tv.puregrid.launcher'
         minSdk 26
         targetSdk 34
-        versionCode 13
-        versionName '2.4.3'
+        versionCode 14
+        versionName '2.5.1'
         // Runs the src/androidTest suite on a device (connectedDebugAndroidTest).
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
